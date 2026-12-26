@@ -97,3 +97,40 @@ output, pass `--nemotron-json /path/to/embeddings.json`. Supply an array of
 at least two distinct 4096D embeddings from synthetic text. The test verifies
 FP32 bytes and compares indexed and exact neighbors through recovery.
 Keep this input outside the checkout.
+
+### Check a running database
+
+Run the [read-only readiness probe](runtime/check.py) from a trusted checkout
+with Python 3 and the matching `psql`. Select the database with libpq settings
+such as `PGHOST`, `PGPORT`, `PGDATABASE` and `PGUSER`. Use peer authentication
+or a protected password file. The role needs catalog access and permission
+to use pgvector in `public`. No table reads or administrative rights are
+required.
+
+```sh
+python3 runtime/check.py --psql /usr/lib64/smaugbox/pgsql-19/bin/psql
+python3 runtime/check.py --column public.embeddings.embedding
+python3 runtime/check.py --stock --column public.embeddings.embedding
+```
+
+The default profile expects a writable PostgreSQL 19 primary with UTF8,
+checksums, fsync, full page writes, local commit durability, 32 KiB pages
+and pgvector 1.0.0. The probe evaluates cosine distance on a synthetic 4,096D
+vector and checks the HNSW cosine operator class. With `--column`, it also
+requires a permanent logged table, a `vector(4096)` column with `PLAIN`
+storage and at least one valid cosine HNSW index on that column. Use simple
+lowercase identifiers. Partial indexes count, so verify their predicate
+coverage separately. On a stock 8 KiB exact-search target, `--stock`
+expects `EXTERNAL` and skips the index requirement.
+
+The JSON result contains check names and settings. Exit status 0 indicates
+success, 1 indicates a configuration mismatch and 2 indicates a failed
+probe or invalid command line. The probe suppresses connection diagnostics.
+It does not build an index, inspect data bytes, verify grants on user tables
+or establish backup integrity. Run the acceptance suite to exercise these
+build and recovery paths. To test the probe itself, use two disposable
+installations as an unprivileged user.
+
+```sh
+python3 -B runtime/test_check.py /path/to/smaugbox/bin /path/to/stock-pg19/bin
+```
