@@ -1,0 +1,89 @@
+%global pg_prefix %{_libdir}/smaugbox/pgsql-19
+# The private libdir is reached via RPATH. Do not satisfy system libpq
+# dependencies with these copies or require a system copy of our own libraries.
+%global __provides_exclude_from ^%{pg_prefix}/.*$
+%global __requires_exclude ^lib(pq|ecpg|ecpg_compat|pgtypes)\.so
+
+Name:           smaugbox19
+Version:        %{postgres_version}
+Release:        1.pgdg%{postgres_release}.vector%{vector_version}.pgdg%{vector_release}%{?dist}
+Summary:        PostgreSQL 19 with 32 KiB pages and pgvector
+License:        PostgreSQL
+URL:            https://github.com/mwheiss/smaugbox
+ExclusiveArch:  x86_64
+Source0:        postgresql-%{postgres_version}.tar.bz2
+Source1:        v%{vector_version}.tar.gz
+Source2:        validate.py
+Source3:        smaugbox19.service
+Source4:        postgresql-19-sysusers.conf
+Patch0:         postgresql-19-rpm-pgsql.patch
+Patch1:         postgresql-19-conf.patch
+Patch2:         postgresql-19-var-run-socket.patch
+Patch3:         postgresql-19-perl-rpath.patch
+Patch4:         hnsw-32k.patch
+
+BuildRequires:  gcc, make, bison, flex, perl, patch, python3
+BuildRequires:  pkgconfig, readline-devel, zlib-devel
+BuildRequires:  libicu-devel, lz4-devel, libzstd-devel, openssl-devel
+BuildRequires:  libcurl-devel, liburing-devel, systemd-devel, systemd-rpm-macros
+%{?systemd_requires}
+
+%description
+PostgreSQL 19, client tools, and pgvector built together from PGDG sources.
+This build uses 32 KiB database pages and supports up to 8000 vector,
+16000 halfvec, and 256000 bit dimensions in HNSW indexes.
+
+%prep
+%setup -q -n postgresql-%{postgres_version} -a 1
+%patch -P 0 -p0
+%patch -P 1 -p0
+%patch -P 2 -p0
+%patch -P 3 -p0
+pushd pgvector-%{vector_version}
+%patch -P 4 -p1 -F 0
+popd
+
+%build
+export CFLAGS="%{optflags}"
+./configure --prefix=%{pg_prefix} --with-blocksize=32 --enable-rpath \
+    --with-icu --with-lz4 --with-zstd --with-openssl --with-libcurl \
+    --with-liburing --with-systemd --with-system-tzdata=%{_datadir}/zoneinfo
+%make_build world-bin
+
+%install
+make DESTDIR=%{buildroot} install-world-bin
+export LD_LIBRARY_PATH="%{buildroot}%{pg_prefix}/lib"
+pg_config="%{buildroot}%{pg_prefix}/bin/pg_config"
+test "$("$pg_config" --pkglibdir)" = "%{buildroot}%{pg_prefix}/lib"
+test "$("$pg_config" --sharedir)" = "%{buildroot}%{pg_prefix}/share"
+grep -qx '#define BLCKSZ 32768' "$("$pg_config" --includedir-server)/pg_config.h"
+%make_build -C pgvector-%{vector_version} PG_CONFIG="$pg_config"
+make -C pgvector-%{vector_version} PG_CONFIG="$pg_config" install
+install -Dm0644 %{SOURCE3} %{buildroot}%{_unitdir}/smaugbox19.service
+install -Dm0644 %{SOURCE4} %{buildroot}%{_sysusersdir}/smaugbox19.conf
+install -d -m0700 %{buildroot}%{_sharedstatedir}/pgsql/smaugbox19
+cp pgvector-%{vector_version}/LICENSE pgvector-LICENSE
+
+%check
+export LD_LIBRARY_PATH="%{buildroot}%{pg_prefix}/lib"
+python3 %{SOURCE2} "%{buildroot}%{pg_prefix}/bin"
+
+%pre
+%sysusers_create_compat %{SOURCE4}
+
+%post
+%systemd_post smaugbox19.service
+
+%preun
+%systemd_preun smaugbox19.service
+
+%postun
+%systemd_postun smaugbox19.service
+
+%files
+%license COPYRIGHT pgvector-LICENSE
+%dir %{_libdir}/smaugbox
+%{pg_prefix}
+%{_unitdir}/smaugbox19.service
+%{_sysusersdir}/smaugbox19.conf
+%attr(0700,postgres,postgres) %dir %{_sharedstatedir}/pgsql/smaugbox19

@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Exercise a staged or installed SmaugBox build on fresh Unix-socket clusters."""
+
+import argparse
+import json
+import os
+import select
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+
+CASES = (
+    ("nemotron", "vector", 4096, "vector_l2_ops", "<->", 1024, 16),
+    ("fp32", "vector", 8000, "vector_l2_ops", "<->", 64, 64),
+    ("fp16", "halfvec", 16000, "halfvec_l2_ops", "<->", 64, 64),
+    ("bit_vectors", "bit", 256000, "bit_hamming_ops", "<~>", 64, 64),
+)
+
+
+class Cluster:
+    def __init__(self, bin_dir, home):
+        self.bin = bin_dir
+        self.data = home / "data"
+        self.socket = home / "sock"
+        self.socket.mkdir(parents=True, mode=0o700)
+        self.log = home / "postgres.log"
+        self.connection = ["-h", str(self.socket), "-p", "5432", "-U", "postgres"]
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
+        self.env["LD_LIBRARY_PATH"] = self.bin.parent.as_posix() + "/lib"
+        self.env["LC_ALL"] = "C"
+        self.running = False
+
+    def run(self, tool, *args, sql=None):
+        result = subprocess.run(
+            [str(self.bin / tool), *args], input=sql, text=True, env=self.env,
+            capture_output=True, timeout=600,
+        )
+        if result.returncode:
+            raise RuntimeError(f"{tool} exited {result.returncode}\n{result.stdout}{result.stderr}")
+        return result.stdout.strip()
+
+    def initialize(self):
+        self.run("initdb", "-D", str(self.data), "-U", "postgres",
+                 "--no-locale", "--encoding=UTF8", "--auth=trust", "--data-checksums")
+        with (self.data / "postgresql.conf").open("a") as config:
+            config.write(
+                "\nlisten_addresses = ''\nunix_socket_permissions = 0700\n"
+                "fsync = on\nsynchronous_commit = on\nfull_page_writes = on\n"
+                "autovacuum = off\nlogging_collector = off\n"
+            )
+
+    def start(self):
+        self.run("pg_ctl", "-D", str(self.data), "-l", str(self.log),
+                 "-o", f"-k {self.socket}", "-w", "start")
+        self.running = True
+
+    def stop(self, mode="fast"):
+        if self.running:
+            self.run("pg_ctl", "-D", str(self.data), "-m", mode, "-w", "stop")
+            self.running = False
+
+    def query(self, sql):
+        return self.run("psql", *self.connection, "-d", "postgres", "-XqAt",
+                        "--set", "ON_ERROR_STOP=1", sql=sql)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, error_type, error, traceback):
+        try:
+            self.stop()
+        finally:
+            if error is not None and self.log.exists():
+                print(self.log.read_text()[-6000:], flush=True)
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def value(kind, dims, seed):
+    function = "fixture_bits" if kind == "bit" else "fixture_floats"
+    return f"{function}({seed}, {dims})::{kind}({dims})"
+
+
+def insert(cluster, case, first, last=None):
+    table, kind, dims, *_ = case
+    cluster.query(f"""
+        INSERT INTO {table}
+        SELECT id, {value(kind, dims, 'id')}
+        FROM generate_series({first}, {last if last is not None else first}) AS g(id);
+    """)
+
+
+def nearest(cluster, case, seed, *, exact=False, limit=1):
+    table, kind, dims, _, operator, *_ = case
+    settings = (
+        "SET enable_indexscan = off; SET enable_bitmapscan = off;"
+        if exact else "SET enable_seqscan = off; SET hnsw.ef_search = 1000;"
+    )
+    query = f"SELECT id FROM {table} ORDER BY embedding {operator} {value(kind, dims, seed)} LIMIT {limit};"
+    if not exact:
+        plan = json.loads(cluster.query(f"{settings} EXPLAIN (FORMAT JSON) {query}"))
+        require(plan[0]["Plan"]["Plans"][0].get("Index Name") == f"hnsw_{table}",
+                f"Expected an HNSW scan on {table}: {plan}")
+    return [int(row) for row in cluster.query(settings + query).splitlines()]
+
+
+def fingerprint(cluster, case):
+    table, kind, *_ = case
+    return cluster.query(f"""
+        SELECT encode(sha256(convert_to(string_agg(
+            id || ':' || encode(sha256({kind}_send(embedding)), 'hex'), ',' ORDER BY id
+        ), 'UTF8')), 'hex') FROM {table};
+    """)
+
+
+def fixtures(cluster):
+    cluster.query("""
+        CREATE EXTENSION vector;
+        CREATE FUNCTION fixture_floats(seed int, dims int) RETURNS real[]
+        LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+            SELECT array_agg((hashint8(seed::bigint * 1000000 + i) % 8192) / 8192.0::real ORDER BY i)
+            FROM generate_series(1, dims) AS g(i)
+        $$;
+        CREATE FUNCTION fixture_bits(seed int, dims int) RETURNS bit varying
+        LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+            SELECT string_agg((hashint8(seed::bigint * 1000000 + i) & 1)::text, '' ORDER BY i)::bit varying
+            FROM generate_series(1, dims) AS g(i)
+        $$;
+        CREATE FUNCTION expect_dimension_error(statement text, expected text) RETURNS void
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            EXECUTE statement;
+            RAISE EXCEPTION 'Invalid dimensions were accepted: %', statement;
+        EXCEPTION WHEN program_limit_exceeded OR invalid_parameter_value THEN
+            IF strpos(SQLERRM, expected) = 0 THEN
+                RAISE;
+            END IF;
+        END
+        $$;
+    """)
+
+
+def check_limits(cluster, fp32, fp16, binary):
+    for kind, dims, opclass in (
+        ("vector", fp32, "vector_l2_ops"),
+        ("halfvec", fp16, "halfvec_l2_ops"),
+        ("bit", binary, "bit_hamming_ops"),
+    ):
+        statement = f"CREATE INDEX ON too_wide USING hnsw (embedding {opclass})"
+        expected = f"{dims} dimensions"
+        if kind == "halfvec" and dims == 16000:
+            # At 16000 the type itself enforces the same upper bound.
+            statement = "CREATE TABLE too_wide (embedding halfvec(16001))"
+            prefix = ""
+            expected = "dimensions for type halfvec cannot exceed 16000"
+        else:
+            prefix = f"CREATE TEMP TABLE too_wide (embedding {kind}({dims + 1}));"
+        cluster.query(f"{prefix} SELECT expect_dimension_error('{statement}', '{expected}');")
+    cluster.query("""
+        CREATE TEMP TABLE ivfflat_too_wide (embedding vector(2001));
+        SELECT expect_dimension_error(
+            'CREATE INDEX ON ivfflat_too_wide USING ivfflat (embedding vector_l2_ops)',
+            '2000 dimensions'
+        );
+    """)
+
+
+def check_lifecycle(cluster):
+    for case in CASES:
+        table, kind, dims, opclass, _, rows, m = case
+        cluster.query(f"CREATE TABLE {table} (id integer PRIMARY KEY, embedding {kind}({dims}));")
+        if table != "fp16":
+            insert(cluster, case, 1, rows)
+        cluster.query(
+            f"CREATE INDEX hnsw_{table} ON {table} USING hnsw (embedding {opclass}) "
+            f"WITH (m = {m}, ef_construction = {2 * m});"
+        )
+        if table == "fp16":
+            insert(cluster, case, 1, rows)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda first: insert(cluster, case, first, first + 3),
+                          (rows + 1, rows + 5)))
+        require(nearest(cluster, case, rows + 8) == [rows + 8], f"{table}: insert was not indexed")
+
+        hits = 0
+        seeds = (1, rows // 2, rows, rows + 8)
+        for seed in seeds:
+            expected = nearest(cluster, case, seed, exact=True, limit=10)
+            actual = nearest(cluster, case, seed, limit=10)
+            require(actual[0] == expected[0] == seed, f"{table}: self-match failed for {seed}")
+            hits += len(set(expected) & set(actual))
+        total = len(seeds) * 10
+        require(hits >= total * 0.9, f"{table}: recall@10 too low ({hits}/{total})")
+
+        cluster.query(f"DELETE FROM {table} WHERE id BETWEEN 2 AND 16;")
+        cluster.query(f"UPDATE {table} SET embedding = {value(kind, dims, 100000)} WHERE id = 1;")
+        cluster.query(f"VACUUM (ANALYZE) {table};")
+        insert(cluster, case, 2001, 2004)
+        for phase in ("vacuum", "reindex"):
+            if phase == "reindex":
+                cluster.query(f"REINDEX INDEX hnsw_{table};")
+            require(nearest(cluster, case, 100000) == [1], f"{table}: updated row lost after {phase}")
+            require(nearest(cluster, case, 2004) == [2004], f"{table}: new row lost after {phase}")
+            require(2 not in nearest(cluster, case, 2, limit=10), f"{table}: deleted row returned")
+        print(f"{kind}({dims}): build, concurrent inserts, recall@10 {hits}/{total}, "
+              "update, delete, vacuum, reuse and reindex passed", flush=True)
+
+
+def check_recovery(cluster):
+    cluster.query("CHECKPOINT;")
+    with subprocess.Popen(
+        [str(cluster.bin / "psql"), *cluster.connection, "-d", "postgres", "-XqAt",
+         "--set", "ON_ERROR_STOP=1"], text=True, env=cluster.env,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    ) as session:
+        try:
+            session.stdin.write("BEGIN;\n")
+            for table, kind, dims, *_ in CASES:
+                session.stdin.write(f"INSERT INTO {table} VALUES (3002, {value(kind, dims, 3002)});\n")
+            session.stdin.write("SELECT 'written';\n")
+            session.stdin.flush()
+            ready, _, _ = select.select([session.stdout], [], [], 30)
+            require(ready and session.stdout.readline().strip() == "written",
+                    "Uncommitted writes did not reach all four indexes")
+
+            statements = [
+                f"INSERT INTO {table} VALUES (3001, {value(kind, dims, 3001)});"
+                for table, kind, dims, *_ in CASES
+            ]
+            cluster.query("BEGIN;\n" + "\n".join(statements) + "\nCOMMIT;")
+            cluster.stop("immediate")
+        finally:
+            session.stdin.close()
+            session.wait(timeout=30)
+    cluster.start()
+    require("database system was interrupted" in cluster.log.read_text(), "WAL replay was not observed")
+    for case in CASES:
+        table = case[0]
+        require(cluster.query(f"SELECT count(*) FROM {table} WHERE id = 3002;") == "0",
+                f"{table}: uncommitted tuple survived")
+        require(nearest(cluster, case, 3001) == [3001], f"{table}: committed HNSW insert lost")
+    print("Immediate shutdown and WAL replay preserved all committed rows and indexes.", flush=True)
+
+
+def check_backup(cluster, home, stock_bin):
+    with Cluster(cluster.bin, home / "physical") as restored:
+        cluster.run("pg_basebackup", *cluster.connection, "-D", str(restored.data),
+                    "--wal-method=stream", "--checkpoint=fast")
+        restored.run("pg_verifybackup", str(restored.data))
+        restored.start()
+        for case in CASES:
+            require(fingerprint(cluster, case) == fingerprint(restored, case), f"{case[0]}: backup changed data")
+            require(nearest(restored, case, 3001) == [3001], f"{case[0]}: restored index failed")
+    print("Physical base backup, checksum verification and independent recovery passed.", flush=True)
+
+    if stock_bin is None:
+        return
+    dump = home / "smaugbox.dump"
+    cluster.run("pg_dump", *cluster.connection, "-Fc", "-f", str(dump), "postgres")
+    manifest = home / "restore.list"
+    contents = cluster.run("pg_restore", "--list", str(dump)).splitlines()
+    excluded = [line for line in contents if " INDEX public hnsw_" in line]
+    require(len(excluded) == len(CASES), "Unexpected number of HNSW indexes in dump")
+    manifest.write_text("\n".join(line for line in contents if line not in excluded) + "\n")
+    with Cluster(stock_bin, home / "stock") as stock:
+        stock.initialize()
+        stock.start()
+        require(stock.query("SELECT current_setting('block_size');") == "8192", "Expected 8 KiB PostgreSQL")
+        stock.run("pg_restore", *stock.connection, "--exit-on-error", "-L", str(manifest),
+                  "-d", "postgres", str(dump))
+        check_limits(stock, 2000, 4000, 64000)
+        for case in CASES:
+            require(fingerprint(cluster, case) == fingerprint(stock, case), f"{case[0]}: logical restore changed data")
+            require(nearest(cluster, case, 3001, exact=True, limit=10) ==
+                    nearest(stock, case, 3001, exact=True, limit=10), f"{case[0]}: stock exact search differs")
+    print("8 KiB logical restore preserved binary vector values and exact search results.", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bin", type=Path, help="directory containing the 32 KiB PostgreSQL executables")
+    parser.add_argument("--stock-bin", type=Path, help="test logical restore to an 8 KiB PostgreSQL with pgvector")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="smaugbox-test-", dir="/tmp") as directory:
+        home = Path(directory)
+        with Cluster(args.bin.resolve(), home / "primary") as cluster:
+            cluster.initialize()
+            cluster.start()
+            require(cluster.query("SELECT current_setting('block_size');") == "32768", "Expected 32 KiB PostgreSQL")
+            print(cluster.query("SELECT version();"), flush=True)
+            fixtures(cluster)
+            print("pgvector " + cluster.query("SELECT extversion FROM pg_extension WHERE extname = 'vector';"), flush=True)
+            check_limits(cluster, 8000, 16000, 256000)
+            print("Maximum dimension rejection and unchanged IVFFlat limit passed.", flush=True)
+            check_lifecycle(cluster)
+            check_recovery(cluster)
+            check_backup(cluster, home, args.stock_bin.resolve() if args.stock_bin else None)
+
+
+if __name__ == "__main__":
+    main()

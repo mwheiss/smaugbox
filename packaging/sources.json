@@ -1,0 +1,10 @@
+{
+  "postgresql19": {
+    "filename": "postgresql19-19.0-1PGDG.rhel10.3.src.rpm",
+    "sha256": "51918af8c57b4340ece42bf1ee6d7031e9231674d718a0faea0b42b8073e2070"
+  },
+  "pgvector_19": {
+    "filename": "pgvector_19-1.0.0-1PGDG.rhel10.3.src.rpm",
+    "sha256": "74584232ac68a982dc79117717826ad2155a5283e1e002e2ae82313b15c9a2ef"
+  }
+}

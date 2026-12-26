@@ -1,0 +1,7 @@
+diff --git a/src/hnsw.h b/src/hnsw.h
+--- a/src/hnsw.h
++++ b/src/hnsw.h
+@@ -43,2 +43,2 @@
+-#define HNSW_MAX_DIM 2000
++#define HNSW_MAX_DIM (BLCKSZ == 32768 ? 8000 : 2000)
+ #define HNSW_MAX_NNZ 1000

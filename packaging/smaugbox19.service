@@ -1,0 +1,20 @@
+[Unit]
+Description=SmaugBox PostgreSQL 19
+After=network.target
+
+[Service]
+Type=notify
+User=postgres
+Group=postgres
+RuntimeDirectory=smaugbox19
+RuntimeDirectoryMode=0750
+Environment=PGDATA=/var/lib/pgsql/smaugbox19/data
+ExecStart=/usr/lib64/smaugbox/pgsql-19/bin/postgres -D ${PGDATA} -k /run/smaugbox19 -p 5433
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=mixed
+KillSignal=SIGINT
+TimeoutStartSec=infinity
+TimeoutStopSec=1h
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,58 @@
+name: Build SmaugBox on COPR
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .copr/**
+      - .github/workflows/copr.yml
+      - packaging/**
+      - tests/**
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Rebuild the current commit even if COPR already built it
+        type: boolean
+        default: false
+
+concurrency:
+  group: smaugbox-copr
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: github.repository == 'mwheiss/smaugbox' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: main
+      - name: Check for updated PGDG source RPMs
+        if: github.event_name != 'push'
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install rpm
+          python3 packaging/sources.py refresh
+          if ! git diff --quiet -- packaging/sources.json; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add packaging/sources.json
+            git commit -m 'Update signed PGDG source RPM pins'
+            git push origin HEAD:main
+          fi
+      - name: Submit and verify the COPR build
+        env:
+          SMAUGBOX_COPR_WEBHOOK: ${{ secrets.SMAUGBOX_COPR_WEBHOOK }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          args=()
+          if [[ "$REBUILD" == true ]]; then
+            args+=(--force)
+          fi
+          python3 packaging/copr.py "$(git rev-parse HEAD)" "${args[@]}"
