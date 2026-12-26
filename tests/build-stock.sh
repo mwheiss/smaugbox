@@ -14,11 +14,14 @@ mkdir "$work/postgres" "$work/vector"
 tar -xf "$postgres_tar" -C "$work/postgres" --strip-components=1
 tar -xf "$vector_tar" -C "$work/vector" --strip-components=1
 
-# Test binaries stay outside the RPM buildroot. Keep compression support
-# for reading custom-format dumps from the staged server.
+# Inherit the RPM compiler and linker flags as a pair. In particular, RHEL's
+# linker expects the matching position-independent compiler settings.
 cd "$work/postgres"
-./configure --quiet --prefix="$prefix" --with-blocksize=8 \
-    --without-readline --with-icu --with-lz4 --with-zstd CFLAGS="-O1 -g0"
+if ! ./configure --quiet --prefix="$prefix" --with-blocksize=8 \
+    --without-readline --with-icu --with-lz4 --with-zstd; then
+    grep -Ei 'error:|failed to|undefined reference|relocation' config.log | tail -n 15 >&2 || true
+    exit 1
+fi
 make -s -j"$jobs"
 make -s install
 
