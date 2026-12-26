@@ -171,6 +171,7 @@ def source_rpm(lock, scratch, outdir):
         scratch / "postgres" / "postgresql-19-sysusers.conf",
         scratch / "vector" / f"v{versions['vector_version']}.tar.gz",
         PACKAGING / "hnsw-32k.patch",
+        PACKAGING / "postgresql-19-regress-32k.patch",
         PACKAGING / "smaugbox19.service",
         ROOT / "tests" / "validate.py",
     ):

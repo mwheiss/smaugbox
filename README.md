@@ -27,10 +27,14 @@ python3 packaging/sources.py srpm --outdir build
 
 The script checks the PGDG signing key, each RPM signature, and each pinned
 checksum. COPR uses the same command through [its Makefile](.copr/Makefile).
-Successful builds run the [acceptance suite](tests/validate.py) in the RPM
-`%check` phase. It exercises synthetic 4,096-dimensional FP32 vectors and all
-three maximum dimensions, checks index plans and recall, performs concurrent
-inserts, vacuum and reindex, and verifies crash recovery and a physical restore.
+The RPM `%check` phase runs the complete PostgreSQL core schedule on the
+staged server and requires at least 243 passing tests. The [32 KiB test
+profile](tests/postgresql.md) covers page-sensitive data and query plans.
+The [pgvector acceptance suite](tests/validate.py) then exercises synthetic
+4,096-dimensional FP32 vectors and all three maximum dimensions, checks index
+plans and recall, performs concurrent inserts, vacuum and reindex, and verifies
+crash recovery and a physical restore. Both suites must pass for COPR to
+publish the build.
 
 [The GitHub workflow](.github/workflows/copr.yml) checks the PGDG feeds daily
 for compatible new source RPMs, commits new verified pins, and submits the
