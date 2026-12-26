@@ -1,0 +1,259 @@
+SmaugBox pgvector regression fixtures for 32 KiB PostgreSQL 19
+
+Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
+
+Portions Copyright (c) 1994, The Regents of the University of California
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose, without fee, and without a written agreement
+is hereby granted, provided that the above copyright notice and this
+paragraph and the following two paragraphs appear in all copies.
+
+IN NO EVENT SHALL THE UNIVERSITY OF CALIFORNIA BE LIABLE TO ANY PARTY FOR
+DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, INCLUDING
+LOST PROFITS, ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS
+DOCUMENTATION, EVEN IF THE UNIVERSITY OF CALIFORNIA HAS BEEN ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+THE UNIVERSITY OF CALIFORNIA SPECIFICALLY DISCLAIMS ANY WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
+ON AN "AS IS" BASIS, AND THE UNIVERSITY OF CALIFORNIA HAS NO OBLIGATIONS TO
+PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
+
+diff --git a/test/expected/hnsw_bit.out b/test/expected/hnsw_bit.out
+--- a/test/expected/hnsw_bit.out
++++ b/test/expected/hnsw_bit.out
+@@ -46,8 +46,8 @@
+ CREATE INDEX ON t USING hnsw (val bit_hamming_ops);
+ ERROR:  type not supported for hnsw index
+ CREATE INDEX ON t USING hnsw ((val::bit(3)) bit_hamming_ops);
+-CREATE INDEX ON t USING hnsw ((val::bit(64001)) bit_hamming_ops);
+-ERROR:  bit column cannot have more than 64000 dimensions for hnsw index
++CREATE INDEX ON t USING hnsw ((val::bit(256001)) bit_hamming_ops);
++ERROR:  bit column cannot have more than 256000 dimensions for hnsw index
+ DROP TABLE t;
+ -- dimensions
+ CREATE TABLE t (val bit(64000));
+@@ -55,5 +55,11 @@
+ DROP TABLE t;
+ CREATE TABLE t (val bit(64001));
+ CREATE INDEX ON t USING hnsw (val bit_hamming_ops);
+-ERROR:  bit column cannot have more than 64000 dimensions for hnsw index
+ DROP TABLE t;
++CREATE TABLE t (val bit(256000));
++CREATE INDEX ON t USING hnsw (val bit_hamming_ops);
++DROP TABLE t;
++CREATE TABLE t (val bit(256001));
++CREATE INDEX ON t USING hnsw (val bit_hamming_ops);
++ERROR:  bit column cannot have more than 256000 dimensions for hnsw index
++DROP TABLE t;
+diff --git a/test/expected/hnsw_halfvec.out b/test/expected/hnsw_halfvec.out
+--- a/test/expected/hnsw_halfvec.out
++++ b/test/expected/hnsw_halfvec.out
+@@ -106,6 +106,11 @@
+ DROP TABLE t;
+ CREATE TABLE t (val halfvec(4001));
+ CREATE INDEX ON t USING hnsw (val halfvec_l2_ops);
+-ERROR:  halfvec column cannot have more than 4000 dimensions for hnsw index
+-HINT:  Use binary quantization if possible.
+ DROP TABLE t;
++CREATE TABLE t (val halfvec(16000));
++CREATE INDEX ON t USING hnsw (val halfvec_l2_ops);
++DROP TABLE t;
++CREATE TABLE t (val halfvec(16001));
++ERROR:  dimensions for type halfvec cannot exceed 16000
++LINE 1: CREATE TABLE t (val halfvec(16001));
++                            ^
+diff --git a/test/expected/hnsw_vector.out b/test/expected/hnsw_vector.out
+--- a/test/expected/hnsw_vector.out
++++ b/test/expected/hnsw_vector.out
+@@ -214,13 +214,17 @@
+ DROP TABLE t;
+ CREATE TABLE t (val vector(2001));
+ CREATE INDEX ON t USING hnsw (val vector_l2_ops);
+-ERROR:  vector column cannot have more than 2000 dimensions for hnsw index
++DROP TABLE t;
++CREATE TABLE t (val vector(4001));
++CREATE INDEX ON t USING hnsw (val vector_l2_ops);
++DROP TABLE t;
++CREATE TABLE t (val vector(8000));
++CREATE INDEX ON t USING hnsw (val vector_l2_ops);
++DROP TABLE t;
++CREATE TABLE t (val vector(8001));
++CREATE INDEX ON t USING hnsw (val vector_l2_ops);
++ERROR:  vector column cannot have more than 8000 dimensions for hnsw index
+ HINT:  Use halfvec or binary quantization.
+-DROP TABLE t;
+-CREATE TABLE t (val vector(4001));
+-CREATE INDEX ON t USING hnsw (val vector_l2_ops);
+-ERROR:  vector column cannot have more than 2000 dimensions for hnsw index
+-HINT:  Use binary quantization if possible.
+ DROP TABLE t;
+ -- properties
+ SELECT pg_indexam_has_property(oid, 'distance_orderable') FROM pg_am WHERE amname = 'hnsw';
+diff --git a/test/expected/ivfflat_bit.out b/test/expected/ivfflat_bit.out
+--- a/test/expected/ivfflat_bit.out
++++ b/test/expected/ivfflat_bit.out
+@@ -55,7 +55,7 @@
+ HINT:  Drop the index until the table has more data.
+ DROP TABLE t;
+ RESET maintenance_work_mem;
+-SET maintenance_work_mem = '29MB';
++SET maintenance_work_mem = '35MB';
+ CREATE TABLE t (val bit(64000));
+ INSERT INTO t (val) VALUES (B'0'::bit(64000));
+ CREATE INDEX ON t USING ivfflat (val bit_hamming_ops);
+diff --git a/test/expected/ivfflat_halfvec.out b/test/expected/ivfflat_halfvec.out
+--- a/test/expected/ivfflat_halfvec.out
++++ b/test/expected/ivfflat_halfvec.out
+@@ -103,7 +103,7 @@
+ HINT:  Drop the index until the table has more data.
+ DROP TABLE t;
+ RESET maintenance_work_mem;
+-SET maintenance_work_mem = '6MB';
++SET maintenance_work_mem = '13MB';
+ CREATE TABLE t (val halfvec(4000));
+ INSERT INTO t (val) VALUES (array_fill(0, ARRAY[4000]));
+ CREATE INDEX ON t USING ivfflat (val halfvec_l2_ops);
+diff --git a/test/expected/ivfflat_vector.out b/test/expected/ivfflat_vector.out
+--- a/test/expected/ivfflat_vector.out
++++ b/test/expected/ivfflat_vector.out
+@@ -211,7 +211,7 @@
+ HINT:  Drop the index until the table has more data.
+ DROP TABLE t;
+ RESET maintenance_work_mem;
+-SET maintenance_work_mem = '5MB';
++SET maintenance_work_mem = '12MB';
+ CREATE TABLE t (val vector(2000));
+ INSERT INTO t (val) VALUES (array_fill(0, ARRAY[2000]));
+ CREATE INDEX ON t USING ivfflat (val vector_l2_ops);
+diff --git a/test/sql/hnsw_bit.sql b/test/sql/hnsw_bit.sql
+--- a/test/sql/hnsw_bit.sql
++++ b/test/sql/hnsw_bit.sql
+@@ -31,7 +31,7 @@
+ CREATE TABLE t (val varbit(3));
+ CREATE INDEX ON t USING hnsw (val bit_hamming_ops);
+ CREATE INDEX ON t USING hnsw ((val::bit(3)) bit_hamming_ops);
+-CREATE INDEX ON t USING hnsw ((val::bit(64001)) bit_hamming_ops);
++CREATE INDEX ON t USING hnsw ((val::bit(256001)) bit_hamming_ops);
+ DROP TABLE t;
+ 
+ -- dimensions
+@@ -43,3 +43,11 @@
+ CREATE TABLE t (val bit(64001));
+ CREATE INDEX ON t USING hnsw (val bit_hamming_ops);
+ DROP TABLE t;
++
++CREATE TABLE t (val bit(256000));
++CREATE INDEX ON t USING hnsw (val bit_hamming_ops);
++DROP TABLE t;
++
++CREATE TABLE t (val bit(256001));
++CREATE INDEX ON t USING hnsw (val bit_hamming_ops);
++DROP TABLE t;
+diff --git a/test/sql/hnsw_halfvec.sql b/test/sql/hnsw_halfvec.sql
+--- a/test/sql/hnsw_halfvec.sql
++++ b/test/sql/hnsw_halfvec.sql
+@@ -66,3 +66,9 @@
+ CREATE TABLE t (val halfvec(4001));
+ CREATE INDEX ON t USING hnsw (val halfvec_l2_ops);
+ DROP TABLE t;
++
++CREATE TABLE t (val halfvec(16000));
++CREATE INDEX ON t USING hnsw (val halfvec_l2_ops);
++DROP TABLE t;
++
++CREATE TABLE t (val halfvec(16001));
+diff --git a/test/sql/hnsw_vector.sql b/test/sql/hnsw_vector.sql
+--- a/test/sql/hnsw_vector.sql
++++ b/test/sql/hnsw_vector.sql
+@@ -127,6 +127,14 @@
+ CREATE INDEX ON t USING hnsw (val vector_l2_ops);
+ DROP TABLE t;
+ 
++CREATE TABLE t (val vector(8000));
++CREATE INDEX ON t USING hnsw (val vector_l2_ops);
++DROP TABLE t;
++
++CREATE TABLE t (val vector(8001));
++CREATE INDEX ON t USING hnsw (val vector_l2_ops);
++DROP TABLE t;
++
+ -- properties
+ 
+ SELECT pg_indexam_has_property(oid, 'distance_orderable') FROM pg_am WHERE amname = 'hnsw';
+diff --git a/test/sql/ivfflat_bit.sql b/test/sql/ivfflat_bit.sql
+--- a/test/sql/ivfflat_bit.sql
++++ b/test/sql/ivfflat_bit.sql
+@@ -40,7 +40,7 @@
+ DROP TABLE t;
+ RESET maintenance_work_mem;
+ 
+-SET maintenance_work_mem = '29MB';
++SET maintenance_work_mem = '35MB';
+ CREATE TABLE t (val bit(64000));
+ INSERT INTO t (val) VALUES (B'0'::bit(64000));
+ CREATE INDEX ON t USING ivfflat (val bit_hamming_ops);
+diff --git a/test/sql/ivfflat_halfvec.sql b/test/sql/ivfflat_halfvec.sql
+--- a/test/sql/ivfflat_halfvec.sql
++++ b/test/sql/ivfflat_halfvec.sql
+@@ -62,7 +62,7 @@
+ DROP TABLE t;
+ RESET maintenance_work_mem;
+ 
+-SET maintenance_work_mem = '6MB';
++SET maintenance_work_mem = '13MB';
+ CREATE TABLE t (val halfvec(4000));
+ INSERT INTO t (val) VALUES (array_fill(0, ARRAY[4000]));
+ CREATE INDEX ON t USING ivfflat (val halfvec_l2_ops);
+diff --git a/test/sql/ivfflat_vector.sql b/test/sql/ivfflat_vector.sql
+--- a/test/sql/ivfflat_vector.sql
++++ b/test/sql/ivfflat_vector.sql
+@@ -120,7 +120,7 @@
+ DROP TABLE t;
+ RESET maintenance_work_mem;
+ 
+-SET maintenance_work_mem = '5MB';
++SET maintenance_work_mem = '12MB';
+ CREATE TABLE t (val vector(2000));
+ INSERT INTO t (val) VALUES (array_fill(0, ARRAY[2000]));
+ CREATE INDEX ON t USING ivfflat (val vector_l2_ops);
+diff --git a/test/t/017_hnsw_planning.pl b/test/t/017_hnsw_planning.pl
+--- a/test/t/017_hnsw_planning.pl
++++ b/test/t/017_hnsw_planning.pl
+@@ -6,7 +6,9 @@
+ 
+ my $dim = 3;
+ my $nc = 50;
+-my $limit = 20;
++# With 32 KiB pages, fetch enough of the 200 matching rows to prefer
++# a sequential scan for selective filters until an attribute index exists.
++my $limit = 45;
+ 
+ my $array_sql = join(",", ('random()') x $dim);
+ 
+diff --git a/test/t/019_storage.pl b/test/t/019_storage.pl
+--- a/test/t/019_storage.pl
++++ b/test/t/019_storage.pl
+@@ -4,16 +4,17 @@
+ use PostgreSQL::Test::Utils;
+ use Test::More;
+ 
+-my $dim = 1024;
+-
+ # Initialize node
+ my $node = PostgreSQL::Test::Cluster->new('node');
+ $node->init;
+ $node->start;
+ 
++# Each FP32 payload occupies half a page. Three require out-of-line storage.
++my $dim = $node->safe_psql("postgres", "SHOW block_size;") / 8;
++
+ # Create table
+ $node->safe_psql("postgres", "CREATE EXTENSION vector;");
+-$node->safe_psql("postgres", "CREATE TABLE tst (v1 vector(1024), v2 vector(1024), v3 vector(1024));");
++$node->safe_psql("postgres", "CREATE TABLE tst (v1 vector($dim), v2 vector($dim), v3 vector($dim));");
+ 
+ # Test insert succeeds
+ $node->safe_psql("postgres",
