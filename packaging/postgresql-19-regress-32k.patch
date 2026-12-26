@@ -1,0 +1,1830 @@
+SmaugBox PostgreSQL 19 regression profile for 32 KiB data pages, x86_64
+Test fixtures and expected output only. See tests/postgresql.md for the planner review.
+
+PostgreSQL Database Management System
+(also known as Postgres, formerly known as Postgres95)
+
+Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
+
+Portions Copyright (c) 1994, The Regents of the University of California
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose, without fee, and without a written agreement
+is hereby granted, provided that the above copyright notice and this
+paragraph and the following two paragraphs appear in all copies.
+
+IN NO EVENT SHALL THE UNIVERSITY OF CALIFORNIA BE LIABLE TO ANY PARTY FOR
+DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, INCLUDING
+LOST PROFITS, ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS
+DOCUMENTATION, EVEN IF THE UNIVERSITY OF CALIFORNIA HAS BEEN ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+THE UNIVERSITY OF CALIFORNIA SPECIFICALLY DISCLAIMS ANY WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
+ON AN "AS IS" BASIS, AND THE UNIVERSITY OF CALIFORNIA HAS NO OBLIGATIONS TO
+PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
+
+diff --git a/src/test/regress/sql/create_index.sql b/src/test/regress/sql/create_index.sql
+--- a/src/test/regress/sql/create_index.sql
++++ b/src/test/regress/sql/create_index.sql
+@@ -815,11 +815,13 @@
+ SELECT count(*) FROM tenk1
+   WHERE thousand = 42 AND (tenthous = 1 OR tenthous = 3) OR thousand = 41;
+ 
++SET seq_page_cost = 3;
+ EXPLAIN (COSTS OFF)
+ SELECT count(*) FROM tenk1
+   WHERE hundred = 42 AND (thousand = 42 OR thousand = 99 OR tenthous < 2) OR thousand = 41;
+ SELECT count(*) FROM tenk1
+   WHERE hundred = 42 AND (thousand = 42 OR thousand = 99 OR tenthous < 2) OR thousand = 41;
++RESET seq_page_cost;
+ 
+ EXPLAIN (COSTS OFF)
+ SELECT count(*) FROM tenk1
+diff --git a/src/test/regress/sql/index_including_gist.sql b/src/test/regress/sql/index_including_gist.sql
+--- a/src/test/regress/sql/index_including_gist.sql
++++ b/src/test/regress/sql/index_including_gist.sql
+@@ -85,6 +85,8 @@
+ CREATE TABLE tbl_gist (c1 int, c2 int, c3 int, c4 box, EXCLUDE USING gist (c4 WITH &&) INCLUDE (c1, c2, c3));
+ INSERT INTO tbl_gist SELECT x, 2*x, 3*x, box(point(x,x+1),point(2*x,2*x+1)) FROM generate_series(1,10) AS x;
+ INSERT INTO tbl_gist SELECT x, 2*x, 3*x, box(point(3*x,2*x),point(3*x+1,2*x+1)) FROM generate_series(1,10) AS x;
++SET enable_bitmapscan TO off;
+ EXPLAIN  (costs off) SELECT * FROM tbl_gist where c4 <@ box(point(1,1),point(10,10));
++RESET enable_bitmapscan;
+ \d tbl_gist
+ DROP TABLE tbl_gist;
+diff --git a/src/test/regress/sql/indirect_toast.sql b/src/test/regress/sql/indirect_toast.sql
+--- a/src/test/regress/sql/indirect_toast.sql
++++ b/src/test/regress/sql/indirect_toast.sql
+@@ -20,9 +20,9 @@
+ CREATE TABLE indtoasttest(descr text, cnt int DEFAULT 0, f1 text, f2 text);
+ 
+ INSERT INTO indtoasttest(descr, f1, f2) VALUES('two-compressed', repeat('1234567890',1000), repeat('1234567890',1000));
+-INSERT INTO indtoasttest(descr, f1, f2) VALUES('two-toasted', repeat('1234567890',30000), repeat('1234567890',50000));
++INSERT INTO indtoasttest(descr, f1, f2) VALUES('two-toasted', repeat('1234567890',120000), repeat('1234567890',200000));
+ INSERT INTO indtoasttest(descr, f1, f2) VALUES('one-compressed,one-null', NULL, repeat('1234567890',1000));
+-INSERT INTO indtoasttest(descr, f1, f2) VALUES('one-toasted,one-null', NULL, repeat('1234567890',50000));
++INSERT INTO indtoasttest(descr, f1, f2) VALUES('one-toasted,one-null', NULL, repeat('1234567890',200000));
+ 
+ -- check whether indirect tuples works on the most basic level
+ SELECT descr, substring(make_tuple_indirect(indtoasttest)::text, 1, 200) FROM indtoasttest;
+@@ -69,7 +69,7 @@
+ 
+ UPDATE indtoasttest SET cnt = cnt +1, f1 = '-'||f1||'-' RETURNING substring(indtoasttest::text, 1, 200);
+ 
+-INSERT INTO indtoasttest(descr, f1, f2) VALUES('one-toasted,one-null, via indirect', repeat('1234567890',30000), NULL);
++INSERT INTO indtoasttest(descr, f1, f2) VALUES('one-toasted,one-null, via indirect', repeat('1234567890',120000), NULL);
+ 
+ SELECT substring(indtoasttest::text, 1, 200) FROM indtoasttest;
+ -- check we didn't screw with main/toast tuple visibility
+diff --git a/src/test/regress/sql/inherit.sql b/src/test/regress/sql/inherit.sql
+--- a/src/test/regress/sql/inherit.sql
++++ b/src/test/regress/sql/inherit.sql
+@@ -800,7 +800,7 @@
+ -- Test a MergeAppend plan where one child requires a sort
+ create table matest0(a int primary key);
+ create table matest1() inherits (matest0);
+-insert into matest0 select generate_series(1, 400);
++insert into matest0 select generate_series(1, 1600);
+ insert into matest1 select generate_series(1, 200);
+ analyze matest0;
+ analyze matest1;
+diff --git a/src/test/regress/sql/insert.sql b/src/test/regress/sql/insert.sql
+--- a/src/test/regress/sql/insert.sql
++++ b/src/test/regress/sql/insert.sql
+@@ -47,7 +47,7 @@
+ INSERT INTO large_tuple_test (select 1, NULL);
+ 
+ -- should still fit on the page
+-INSERT INTO large_tuple_test (select 2, repeat('a', 1000));
++INSERT INTO large_tuple_test (select 2, repeat('a', 4000));
+ SELECT pg_size_pretty(pg_relation_size('large_tuple_test'::regclass, 'main'));
+ 
+ -- add small record to the second page
+@@ -55,7 +55,7 @@
+ 
+ -- now this tuple won't fit on the second page, but the insert should
+ -- still succeed by extending the relation
+-INSERT INTO large_tuple_test (select 4, repeat('a', 8126));
++INSERT INTO large_tuple_test (select 4, repeat('a', 32702));
+ 
+ DROP TABLE large_tuple_test;
+ 
+diff --git a/src/test/regress/sql/join.sql b/src/test/regress/sql/join.sql
+--- a/src/test/regress/sql/join.sql
++++ b/src/test/regress/sql/join.sql
+@@ -1902,6 +1902,7 @@
+   left join tenk1 c on a.unique2 = b.unique1 and c.thousand = a.thousand
+   join int4_tbl on b.thousand = f1;
+ 
++SET random_page_cost = 2;
+ explain (costs off)
+ select b.unique1 from
+   tenk1 a join tenk1 b on a.unique1 = b.unique2
+@@ -1916,6 +1917,7 @@
+   join int4_tbl i1 on b.thousand = f1
+   right join int4_tbl i2 on i2.f1 = b.tenthous
+   order by 1;
++RESET random_page_cost;
+ 
+ explain (costs off)
+ select * from
+@@ -4659,7 +4661,7 @@
+ --      vacuum may reliably mark all blocks in the table all visible in the
+ --      visibility map.
+ CREATE TEMP TABLE skip_fetch (a INT, b INT) WITH (fillfactor=10);
+-INSERT INTO skip_fetch SELECT i % 3, i FROM generate_series(0,30) i;
++INSERT INTO skip_fetch SELECT i % 3, i FROM generate_series(0,120) i;
+ CREATE INDEX ON skip_fetch(a);
+ VACUUM (ANALYZE) skip_fetch;
+ 
+diff --git a/src/test/regress/sql/merge.sql b/src/test/regress/sql/merge.sql
+--- a/src/test/regress/sql/merge.sql
++++ b/src/test/regress/sql/merge.sql
+@@ -1572,7 +1572,7 @@
+ WHEN MATCHED THEN
+ 	UPDATE SET val = val || ' ' || delta::text;
+ 
+-SELECT * FROM cj_target;
++SELECT * FROM cj_target ORDER BY tid, balance, val;
+ 
+ -- try it with an outer join and PlaceHolderVar
+ MERGE INTO cj_target t
+@@ -1582,7 +1582,7 @@
+ WHEN NOT MATCHED THEN
+ 	INSERT (tid, balance, val) VALUES (fj.scat, fj.delta, fj.phv);
+ 
+-SELECT * FROM cj_target;
++SELECT * FROM cj_target ORDER BY tid, balance, val;
+ 
+ ALTER TABLE cj_source1 RENAME COLUMN sid1 TO sid;
+ ALTER TABLE cj_source2 RENAME COLUMN sid2 TO sid;
+diff --git a/src/test/regress/sql/partition_join.sql b/src/test/regress/sql/partition_join.sql
+--- a/src/test/regress/sql/partition_join.sql
++++ b/src/test/regress/sql/partition_join.sql
+@@ -628,7 +628,7 @@
+ insert into prtx1 select 1 + i%30, i, i
+   from generate_series(1,1000) i;
+ insert into prtx2 select 1 + i%30, i, i
+-  from generate_series(1,500) i, generate_series(1,10) j;
++  from generate_series(1,500) i, generate_series(1,40) j;
+ create index on prtx2 (b);
+ create index on prtx2 (c);
+ analyze prtx1;
+diff --git a/src/test/regress/sql/partition_prune.sql b/src/test/regress/sql/partition_prune.sql
+--- a/src/test/regress/sql/partition_prune.sql
++++ b/src/test/regress/sql/partition_prune.sql
+@@ -780,6 +780,7 @@
+ set enable_bitmapscan = 0;
+ set enable_indexscan = 0;
+ 
++set max_parallel_workers_per_gather = 0;
+ prepare ab_q6 as
+ select * from (
+ 	select tableoid::regclass,a,b from ab
+@@ -804,6 +805,7 @@
+ deallocate ab_q4;
+ deallocate ab_q5;
+ deallocate ab_q6;
++reset max_parallel_workers_per_gather;
+ 
+ -- UPDATE on a partition subtree has been seen to have problems.
+ insert into ab values (1,2);
+diff --git a/src/test/regress/sql/rowtypes_alter.sql b/src/test/regress/sql/rowtypes_alter.sql
+--- a/src/test/regress/sql/rowtypes_alter.sql
++++ b/src/test/regress/sql/rowtypes_alter.sql
+@@ -1312,7 +1312,7 @@
+   ALTER COLUMN ext SET STORAGE EXTERNAL;
+ SELECT pg_relation_size(reltoastrelid) = 0 AS toast_empty
+   FROM pg_class WHERE oid = 'rta_toast'::regclass;
+-INSERT INTO rta_toast VALUES (1, '\x4649584d45', repeat('c', 3000), repeat('e', 3000));
++INSERT INTO rta_toast VALUES (1, '\x4649584d45', repeat('c', 12000), repeat('e', 12000));
+ SELECT pg_column_compression(comp) IS NOT NULL AS comp_compressed,
+        (SELECT pg_relation_size(reltoastrelid) > 0 FROM pg_class
+          WHERE oid = 'rta_toast'::regclass) AS ext_out_of_line
+diff --git a/src/test/regress/sql/sqljson_queryfuncs.sql b/src/test/regress/sql/sqljson_queryfuncs.sql
+--- a/src/test/regress/sql/sqljson_queryfuncs.sql
++++ b/src/test/regress/sql/sqljson_queryfuncs.sql
+@@ -518,7 +518,7 @@
+ SELECT JSON_QUERY(jsonb 'null', '$"Xyz"' PASSING 1 AS "Xyz");
+ 
+ -- Test PASSING and toasted values
+-CREATE TABLE test_passing_toast (t text);
++CREATE TABLE test_passing_toast (t text) WITH (toast_tuple_target=2040);
+ ALTER TABLE test_passing_toast ALTER COLUMN t SET STORAGE EXTENDED;
+ INSERT INTO test_passing_toast(t)
+   SELECT repeat(string_agg(to_char(g.i, 'FM0000'), ''), 50)
+diff --git a/src/test/regress/sql/stats.sql b/src/test/regress/sql/stats.sql
+--- a/src/test/regress/sql/stats.sql
++++ b/src/test/regress/sql/stats.sql
+@@ -777,7 +777,7 @@
+ -- Insert tuples into the temporary table, generating extends in the stats.
+ -- Insert enough values that we need to reuse and write out dirty local
+ -- buffers, generating evictions and writes.
+-INSERT INTO test_io_local SELECT generate_series(1, 5000) as id, repeat('a', 200);
++INSERT INTO test_io_local SELECT generate_series(1, 5000) as id, repeat('a', 900);
+ -- Ensure the table is large enough to exceed our temp_buffers setting.
+ SELECT pg_relation_size('test_io_local') / current_setting('block_size')::int8 > 100;
+ 
+@@ -962,7 +962,7 @@
+ -- before running analyze. We disable autovacuum so that it does not
+ -- interfere with the test.
+ CREATE TABLE table_fillfactor (
+-  n char(1000)
++  n char(4000)
+ ) with (fillfactor=10, autovacuum_enabled=off);
+ 
+ INSERT INTO table_fillfactor
+diff --git a/src/test/regress/sql/strings.sql b/src/test/regress/sql/strings.sql
+--- a/src/test/regress/sql/strings.sql
++++ b/src/test/regress/sql/strings.sql
+@@ -594,20 +594,20 @@
+ SELECT substr(f1, 99995, 10) from toasttest;
+ 
+ TRUNCATE TABLE toasttest;
+-INSERT INTO toasttest values (repeat('1234567890',300));
+-INSERT INTO toasttest values (repeat('1234567890',300));
+-INSERT INTO toasttest values (repeat('1234567890',300));
+-INSERT INTO toasttest values (repeat('1234567890',300));
++INSERT INTO toasttest values (repeat('1234567890',1200));
++INSERT INTO toasttest values (repeat('1234567890',1200));
++INSERT INTO toasttest values (repeat('1234567890',1200));
++INSERT INTO toasttest values (repeat('1234567890',1200));
+ -- expect >0 blocks
+ SELECT pg_relation_size(reltoastrelid) = 0 AS is_empty
+   FROM pg_class where relname = 'toasttest';
+ 
+ TRUNCATE TABLE toasttest;
+-ALTER TABLE toasttest set (toast_tuple_target = 4080);
+-INSERT INTO toasttest values (repeat('1234567890',300));
+-INSERT INTO toasttest values (repeat('1234567890',300));
+-INSERT INTO toasttest values (repeat('1234567890',300));
+-INSERT INTO toasttest values (repeat('1234567890',300));
++ALTER TABLE toasttest set (toast_tuple_target = 16320);
++INSERT INTO toasttest values (repeat('1234567890',1200));
++INSERT INTO toasttest values (repeat('1234567890',1200));
++INSERT INTO toasttest values (repeat('1234567890',1200));
++INSERT INTO toasttest values (repeat('1234567890',1200));
+ -- expect 0 blocks
+ SELECT pg_relation_size(reltoastrelid) = 0 AS is_empty
+   FROM pg_class where relname = 'toasttest';
+@@ -669,7 +669,7 @@
+ -- Here, the first value is a varlena large enough to make it toasted and
+ -- stored uncompressed.  The second value is a short varlena, toasted
+ -- and stored uncompressed.
+-INSERT INTO toasttest values(repeat('1234', 1000), repeat('5678', 30));
++INSERT INTO toasttest values(repeat('1234', 4000), repeat('5678', 30));
+ SELECT reltoastrelid::regclass AS reltoastname FROM pg_class
+   WHERE oid = 'toasttest'::regclass \gset
+ -- There should be two values inserted in the toast relation.
+diff --git a/src/test/regress/sql/tablesample.sql b/src/test/regress/sql/tablesample.sql
+--- a/src/test/regress/sql/tablesample.sql
++++ b/src/test/regress/sql/tablesample.sql
+@@ -2,7 +2,7 @@
+ -- use fillfactor so we don't have to load too much data to get multiple pages
+ 
+ INSERT INTO test_tablesample
+-  SELECT i, repeat(i::text, 200) FROM generate_series(0, 9) s(i);
++  SELECT i, repeat(i::text, 900) FROM generate_series(0, 9) s(i);
+ 
+ SELECT t.id FROM test_tablesample AS t TABLESAMPLE SYSTEM (50) REPEATABLE (0);
+ SELECT id FROM test_tablesample TABLESAMPLE SYSTEM (100.0/11) REPEATABLE (0);
+diff --git a/src/test/regress/sql/temp.sql b/src/test/regress/sql/temp.sql
+--- a/src/test/regress/sql/temp.sql
++++ b/src/test/regress/sql/temp.sql
+@@ -321,7 +321,7 @@
+ SET temp_buffers = 100;
+ 
+ CREATE TEMPORARY TABLE test_temp(a int not null unique, b TEXT not null, cnt int not null);
+-INSERT INTO test_temp SELECT generate_series(1, 10000) as id, repeat('a', 200), 0;
++INSERT INTO test_temp SELECT generate_series(1, 10000) as id, repeat('a', 900), 0;
+ -- should be at least 2x as large than temp_buffers
+ SELECT pg_relation_size('test_temp') / current_setting('block_size')::int8 > 200;
+ 
+diff --git a/src/test/regress/sql/tidrangescan.sql b/src/test/regress/sql/tidrangescan.sql
+--- a/src/test/regress/sql/tidrangescan.sql
++++ b/src/test/regress/sql/tidrangescan.sql
+@@ -13,7 +13,7 @@
+ SELECT ctid FROM tidrangescan WHERE ctid > '(9, 0)';
+ 
+ -- insert enough tuples to fill at least two pages
+-INSERT INTO tidrangescan SELECT i,repeat('x', 100) FROM generate_series(1,200) AS s(i);
++INSERT INTO tidrangescan SELECT i,repeat('x', 560) FROM generate_series(1,200) AS s(i);
+ 
+ -- remove all tuples after the 10th tuple on each page.  Trying to ensure
+ -- we get the same layout with all CPU architectures and smaller than standard
+@@ -123,7 +123,7 @@
+ 
+ -- Insert enough tuples such that each page gets 5 tuples with fillfactor = 10
+ INSERT INTO parallel_tidrangescan
+-SELECT i, repeat('x', 100) FROM generate_series(1,200) AS s(i);
++SELECT i, repeat('x', 560) FROM generate_series(1,200) AS s(i);
+ 
+ -- Ensure there are 40 pages for parallel test
+ SELECT min(ctid), max(ctid) FROM parallel_tidrangescan;
+diff --git a/src/test/regress/sql/tsearch.sql b/src/test/regress/sql/tsearch.sql
+--- a/src/test/regress/sql/tsearch.sql
++++ b/src/test/regress/sql/tsearch.sql
+@@ -146,7 +146,7 @@
+ -- Test siglen parameter of GiST tsvector_ops
+ CREATE INDEX wowidx1 ON test_tsvector USING gist (a tsvector_ops(foo=1));
+ CREATE INDEX wowidx1 ON test_tsvector USING gist (a tsvector_ops(siglen=0));
+-CREATE INDEX wowidx1 ON test_tsvector USING gist (a tsvector_ops(siglen=2048));
++CREATE INDEX wowidx1 ON test_tsvector USING gist (a tsvector_ops(siglen=8192));
+ CREATE INDEX wowidx1 ON test_tsvector USING gist (a tsvector_ops(siglen=100,foo='bar'));
+ CREATE INDEX wowidx1 ON test_tsvector USING gist (a tsvector_ops(siglen=100, siglen = 200));
+ 
+@@ -222,14 +222,14 @@
+ 
+ DROP INDEX wowidx;
+ 
+--- Check picksplit with only two entries.
++-- Check picksplit with wide INCLUDE entries on 32 KiB pages.
+ CREATE TABLE test_tsvector_wide (a tsvector, b text);
+--- The EXTERNAL INCLUDE column means that two index tuples do not fit on
+--- one leaf page.  The second INSERT splits that page.
++-- Six 5000-byte INCLUDE values fit on one leaf. The seventh forces a split.
+ ALTER TABLE test_tsvector_wide ALTER COLUMN b SET STORAGE EXTERNAL;
+-CREATE INDEX ON test_tsvector_wide USING gist (a) INCLUDE (b);
+-INSERT INTO test_tsvector_wide VALUES ('foo', repeat('x', 5000));
+-INSERT INTO test_tsvector_wide SELECT 'bar', b FROM test_tsvector_wide;
++CREATE INDEX wide_gist_idx ON test_tsvector_wide USING gist (a) INCLUDE (b);
++INSERT INTO test_tsvector_wide SELECT 'foo', repeat('x', 5000) FROM generate_series(1,6);
++INSERT INTO test_tsvector_wide SELECT 'bar', b FROM test_tsvector_wide LIMIT 1;
++SELECT pg_relation_size('wide_gist_idx') > current_setting('block_size')::int AS split;
+ SET enable_seqscan = off;
+ SELECT count(*) FROM test_tsvector_wide WHERE a @@ 'bar';
+ RESET enable_seqscan;
+diff --git a/src/test/regress/sql/updatable_views.sql b/src/test/regress/sql/updatable_views.sql
+--- a/src/test/regress/sql/updatable_views.sql
++++ b/src/test/regress/sql/updatable_views.sql
+@@ -184,13 +184,15 @@
+ 
+ SET jit_above_cost = 0;
+ 
++WITH actions AS (
+ MERGE INTO rw_view1 t
+   USING (VALUES (0, 'ROW 0'), (1, 'ROW 1'),
+                 (2, 'ROW 2'), (3, 'ROW 3')) AS v(a,b) ON t.a = v.a
+   WHEN MATCHED AND t.a <= 1 THEN UPDATE SET b = v.b
+   WHEN MATCHED THEN DELETE
+   WHEN NOT MATCHED AND a > 0 THEN INSERT (a) VALUES (v.a)
+-  RETURNING merge_action(), v.*, old, new, old.*, new.*, t.*;
++  RETURNING merge_action(), v.*, old, new, old.*, new.*, t.*
++) SELECT * FROM actions ORDER BY 2;
+ 
+ SET jit_above_cost TO DEFAULT;
+ 
+diff --git a/src/test/regress/sql/vacuum.sql b/src/test/regress/sql/vacuum.sql
+--- a/src/test/regress/sql/vacuum.sql
++++ b/src/test/regress/sql/vacuum.sql
+@@ -501,12 +501,12 @@
+ CREATE TABLE vac_rewrite_toast (id int, f1 TEXT STORAGE plain);
+ -- Insert tuple large enough to trigger toast storage on rewrite, still
+ -- small enough to fit on a page.
+-INSERT INTO vac_rewrite_toast values (1, repeat('a', 7000));
++INSERT INTO vac_rewrite_toast values (1, repeat('a', 28000));
+ -- Switch to external storage to force toast table usage.
+ ALTER TABLE vac_rewrite_toast ALTER COLUMN f1 SET STORAGE EXTERNAL;
+ -- This second tuple is toasted, its value should still be the
+ -- same after rewrite.
+-INSERT INTO vac_rewrite_toast values (2, repeat('a', 7000));
++INSERT INTO vac_rewrite_toast values (2, repeat('a', 28000));
+ SELECT pg_column_toast_chunk_id(f1) AS id_2_chunk FROM vac_rewrite_toast
+   WHERE id = 2 \gset
+ -- Check initial state of the data.
+@@ -528,7 +528,7 @@
+ 
+ -- Test estimates when on-access VM setting lets VACUUM skip most pages.
+ CREATE TEMP TABLE vac_reltuples_new AS
+-  SELECT g AS a, repeat('x', 100) AS b FROM generate_series(1, 4000) g;
++  SELECT g AS a, repeat('x', 400) AS b FROM generate_series(1, 4000) g;
+ SELECT count(*) FROM vac_reltuples_new;
+ VACUUM vac_reltuples_new;
+ SELECT reltuples = -1 AS reltuples_unknown
+@@ -541,7 +541,7 @@
+ TRUNCATE vac_reltuples_new;
+ VACUUM vac_reltuples_new;
+ INSERT INTO vac_reltuples_new
+-  SELECT g, repeat('x', 100) FROM generate_series(1, 4000) g;
++  SELECT g, repeat('x', 400) FROM generate_series(1, 4000) g;
+ SELECT count(*) FROM vac_reltuples_new;
+ SELECT pg_stat_force_next_flush();
+ VACUUM vac_reltuples_new;
+@@ -552,7 +552,7 @@
+ 
+ -- Preserve a valid estimate when the only scanned tail pages were new.
+ CREATE TEMP TABLE vac_reltuples_known AS
+-  SELECT g AS a, repeat('x', 100) AS b FROM generate_series(1, 4000) g;
++  SELECT g AS a, repeat('x', 400) AS b FROM generate_series(1, 4000) g;
+ ANALYZE vac_reltuples_known;
+ SELECT count(*) FROM vac_reltuples_known;
+ VACUUM vac_reltuples_known;
+@@ -561,7 +561,7 @@
+ 
+ -- Scale a valid prior density when the relation has grown.
+ INSERT INTO vac_reltuples_known
+-  SELECT g, repeat('x', 100) FROM generate_series(4001, 8000) g;
++  SELECT g, repeat('x', 400) FROM generate_series(4001, 8000) g;
+ SELECT count(*) FROM vac_reltuples_known;
+ VACUUM vac_reltuples_known;
+ SELECT reltuples BETWEEN 7600 AND 8400 AS reltuples_ok
+diff --git a/src/test/regress/sql/vacuum_parallel.sql b/src/test/regress/sql/vacuum_parallel.sql
+--- a/src/test/regress/sql/vacuum_parallel.sql
++++ b/src/test/regress/sql/vacuum_parallel.sql
+@@ -1,5 +1,5 @@
+ SET max_parallel_maintenance_workers TO 4;
+-SET min_parallel_index_scan_size TO '128kB';
++SET min_parallel_index_scan_size TO '192kB';
+ 
+ -- Bug #17245: Make sure that we don't totally fail to VACUUM individual indexes that
+ -- happen to be below min_parallel_index_scan_size during parallel VACUUM:
+diff --git a/src/test/regress/expected/aggregates.out b/src/test/regress/expected/aggregates.out
+--- a/src/test/regress/expected/aggregates.out
++++ b/src/test/regress/expected/aggregates.out
+@@ -1735,32 +1735,32 @@
+ -- Make the column NOT NULL and ensure we remove the redundant column
+ alter table t2 alter column z set not null;
+ explain (costs off) select y,z from t2 group by y,z;
+-      QUERY PLAN      
+-----------------------
+- HashAggregate
++               QUERY PLAN               
++----------------------------------------
++ Group
+    Group Key: z
+-   ->  Seq Scan on t2
++   ->  Index Scan using t2_z_uidx on t2
+ (3 rows)
+ 
+ -- When there are multiple supporting unique indexes and the GROUP BY contains
+ -- columns to cover all of those, ensure we pick the index with the least
+ -- number of columns so that we can remove more columns from the GROUP BY.
+ explain (costs off) select x,y,z from t2 group by x,y,z;
+-      QUERY PLAN      
+-----------------------
+- HashAggregate
++               QUERY PLAN               
++----------------------------------------
++ Group
+    Group Key: z
+-   ->  Seq Scan on t2
++   ->  Index Scan using t2_z_uidx on t2
+ (3 rows)
+ 
+ -- As above but try ordering the columns differently to ensure we get the
+ -- same result.
+ explain (costs off) select x,y,z from t2 group by z,x,y;
+-      QUERY PLAN      
+-----------------------
+- HashAggregate
++               QUERY PLAN               
++----------------------------------------
++ Group
+    Group Key: z
+-   ->  Seq Scan on t2
++   ->  Index Scan using t2_z_uidx on t2
+ (3 rows)
+ 
+ -- Ensure we don't use a partial index as proof of functional dependency
+@@ -1781,11 +1781,11 @@
+ alter table t2 alter column z drop not null;
+ create unique index t2_z_uidx on t2(z) nulls not distinct;
+ explain (costs off) select y,z from t2 group by y,z;
+-      QUERY PLAN      
+-----------------------
+- HashAggregate
++               QUERY PLAN               
++----------------------------------------
++ Group
+    Group Key: z
+-   ->  Seq Scan on t2
++   ->  Index Scan using t2_z_uidx on t2
+ (3 rows)
+ 
+ -- But not if the table is nullable by an outer join, as null-extended rows
+diff --git a/src/test/regress/expected/create_index.out b/src/test/regress/expected/create_index.out
+--- a/src/test/regress/expected/create_index.out
++++ b/src/test/regress/expected/create_index.out
+@@ -2056,7 +2056,7 @@
+                                  QUERY PLAN                                 
+ ----------------------------------------------------------------------------
+  Aggregate
+-   ->  Index Only Scan using tenk1_thous_tenthous on tenk1 t1
++   ->  Seq Scan on tenk1 t1
+          Filter: ((thousand = 42) OR (thousand = (SubPlan expr_1)))
+          SubPlan expr_1
+            ->  Limit
+@@ -2137,6 +2137,7 @@
+     10
+ (1 row)
+ 
++SET seq_page_cost = 3;
+ EXPLAIN (COSTS OFF)
+ SELECT count(*) FROM tenk1
+   WHERE hundred = 42 AND (thousand = 42 OR thousand = 99 OR tenthous < 2) OR thousand = 41;
+@@ -2166,6 +2167,7 @@
+     20
+ (1 row)
+ 
++RESET seq_page_cost;
+ EXPLAIN (COSTS OFF)
+ SELECT count(*) FROM tenk1
+   WHERE hundred = 42 AND (thousand = 42 OR thousand = 41 OR thousand = 99 AND tenthous = 2);
+@@ -2253,16 +2255,15 @@
+                                      QUERY PLAN                                     
+ ------------------------------------------------------------------------------------
+  Aggregate
+-   ->  Nested Loop Left Join
++   ->  Merge Left Join
++         Merge Cond: (tenk1.hundred = tenk2.hundred)
+          Join Filter: (tenk1.hundred = 42)
+          ->  Index Only Scan using tenk1_hundred on tenk1
+-         ->  Memoize
+-               Cache Key: tenk1.hundred
+-               Cache Mode: logical
+-               ->  Index Scan using tenk2_hundred on tenk2
+-                     Index Cond: (hundred = tenk1.hundred)
++         ->  Sort
++               Sort Key: tenk2.hundred
++               ->  Seq Scan on tenk2
+                      Filter: ((thousand = 42) OR (thousand = 41) OR (tenthous = 2))
+-(10 rows)
++(9 rows)
+ 
+ --
+ -- Check behavior with duplicate index column contents
+diff --git a/src/test/regress/expected/eager_aggregate.out b/src/test/regress/expected/eager_aggregate.out
+--- a/src/test/regress/expected/eager_aggregate.out
++++ b/src/test/regress/expected/eager_aggregate.out
+@@ -338,7 +338,7 @@
+    Group Key: t1.a
+    ->  Gather Merge
+          Output: t1.a, (PARTIAL avg(t2.c))
+-         Workers Planned: 2
++         Workers Planned: 1
+          ->  Sort
+                Output: t1.a, (PARTIAL avg(t2.c))
+                Sort Key: t1.a
+diff --git a/src/test/regress/expected/index_including_gist.out b/src/test/regress/expected/index_including_gist.out
+--- a/src/test/regress/expected/index_including_gist.out
++++ b/src/test/regress/expected/index_including_gist.out
+@@ -145,6 +145,7 @@
+ ERROR:  conflicting key value violates exclusion constraint "tbl_gist_c4_c1_c2_c3_excl"
+ DETAIL:  Key (c4)=((4,5),(2,3)) conflicts with existing key (c4)=((2,3),(1,2)).
+ INSERT INTO tbl_gist SELECT x, 2*x, 3*x, box(point(3*x,2*x),point(3*x+1,2*x+1)) FROM generate_series(1,10) AS x;
++SET enable_bitmapscan TO off;
+ EXPLAIN  (costs off) SELECT * FROM tbl_gist where c4 <@ box(point(1,1),point(10,10));
+                          QUERY PLAN                          
+ -------------------------------------------------------------
+@@ -152,6 +153,7 @@
+    Index Cond: (c4 <@ '(10,10),(1,1)'::box)
+ (2 rows)
+ 
++RESET enable_bitmapscan;
+ \d tbl_gist
+               Table "public.tbl_gist"
+  Column |  Type   | Collation | Nullable | Default 
+diff --git a/src/test/regress/expected/indirect_toast.out b/src/test/regress/expected/indirect_toast.out
+--- a/src/test/regress/expected/indirect_toast.out
++++ b/src/test/regress/expected/indirect_toast.out
+@@ -14,9 +14,9 @@
+ SET default_toast_compression = 'pglz';
+ CREATE TABLE indtoasttest(descr text, cnt int DEFAULT 0, f1 text, f2 text);
+ INSERT INTO indtoasttest(descr, f1, f2) VALUES('two-compressed', repeat('1234567890',1000), repeat('1234567890',1000));
+-INSERT INTO indtoasttest(descr, f1, f2) VALUES('two-toasted', repeat('1234567890',30000), repeat('1234567890',50000));
++INSERT INTO indtoasttest(descr, f1, f2) VALUES('two-toasted', repeat('1234567890',120000), repeat('1234567890',200000));
+ INSERT INTO indtoasttest(descr, f1, f2) VALUES('one-compressed,one-null', NULL, repeat('1234567890',1000));
+-INSERT INTO indtoasttest(descr, f1, f2) VALUES('one-toasted,one-null', NULL, repeat('1234567890',50000));
++INSERT INTO indtoasttest(descr, f1, f2) VALUES('one-toasted,one-null', NULL, repeat('1234567890',200000));
+ -- check whether indirect tuples works on the most basic level
+ SELECT descr, substring(make_tuple_indirect(indtoasttest)::text, 1, 200) FROM indtoasttest;
+           descr          |                                                                                                substring                                                                                                 
+@@ -138,7 +138,7 @@
+  ("one-toasted,one-null",8,,12345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123
+ (4 rows)
+ 
+-INSERT INTO indtoasttest(descr, f1, f2) VALUES('one-toasted,one-null, via indirect', repeat('1234567890',30000), NULL);
++INSERT INTO indtoasttest(descr, f1, f2) VALUES('one-toasted,one-null, via indirect', repeat('1234567890',120000), NULL);
+ SELECT substring(indtoasttest::text, 1, 200) FROM indtoasttest;
+                                                                                                 substring                                                                                                 
+ ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+diff --git a/src/test/regress/expected/inherit.out b/src/test/regress/expected/inherit.out
+--- a/src/test/regress/expected/inherit.out
++++ b/src/test/regress/expected/inherit.out
+@@ -2067,7 +2067,7 @@
+ -- Test a MergeAppend plan where one child requires a sort
+ create table matest0(a int primary key);
+ create table matest1() inherits (matest0);
+-insert into matest0 select generate_series(1, 400);
++insert into matest0 select generate_series(1, 1600);
+ insert into matest1 select generate_series(1, 200);
+ analyze matest0;
+ analyze matest1;
+diff --git a/src/test/regress/expected/insert.out b/src/test/regress/expected/insert.out
+--- a/src/test/regress/expected/insert.out
++++ b/src/test/regress/expected/insert.out
+@@ -89,18 +89,18 @@
+ -- create page w/ free space in range [nearlyEmptyFreeSpace, MaxHeapTupleSize)
+ INSERT INTO large_tuple_test (select 1, NULL);
+ -- should still fit on the page
+-INSERT INTO large_tuple_test (select 2, repeat('a', 1000));
++INSERT INTO large_tuple_test (select 2, repeat('a', 4000));
+ SELECT pg_size_pretty(pg_relation_size('large_tuple_test'::regclass, 'main'));
+  pg_size_pretty 
+ ----------------
+- 8192 bytes
++ 32 kB
+ (1 row)
+ 
+ -- add small record to the second page
+ INSERT INTO large_tuple_test (select 3, NULL);
+ -- now this tuple won't fit on the second page, but the insert should
+ -- still succeed by extending the relation
+-INSERT INTO large_tuple_test (select 4, repeat('a', 8126));
++INSERT INTO large_tuple_test (select 4, repeat('a', 32702));
+ DROP TABLE large_tuple_test;
+ --
+ -- check indirection (field/array assignment), cf bug #14265
+diff --git a/src/test/regress/expected/join.out b/src/test/regress/expected/join.out
+--- a/src/test/regress/expected/join.out
++++ b/src/test/regress/expected/join.out
+@@ -2810,12 +2810,13 @@
+    ->  Merge Left Join
+          Merge Cond: (x.thousand = y.unique2)
+          Join Filter: ((x.twothousand = y.hundred) AND (x.fivethous = y.unique2))
+-         ->  Sort
++         ->  Incremental Sort
+                Sort Key: x.thousand, x.twothousand, x.fivethous
+-               ->  Seq Scan on tenk1 x
++               Presorted Key: x.thousand
++               ->  Index Scan using tenk1_thous_tenthous on tenk1 x
+          ->  Materialize
+                ->  Index Scan using tenk1_unique2 on tenk1 y
+-(9 rows)
++(10 rows)
+ 
+ select count(*) from
+   (select * from tenk1 x order by x.thousand, x.twothousand, x.fivethous) x
+@@ -2852,10 +2853,8 @@
+                ->  Partial GroupAggregate
+                      Group Key: y.thousand
+                      ->  Index Only Scan Backward using tenk1_thous_tenthous on tenk1 y
+-               ->  Sort
+-                     Sort Key: x.thousand DESC
+-                     ->  Seq Scan on tenk1 x
+-(13 rows)
++               ->  Index Scan Backward using tenk1_thous_tenthous on tenk1 x
++(11 rows)
+ 
+ reset enable_hashagg;
+ reset enable_nestloop;
+@@ -3341,21 +3340,21 @@
+ select * from tenk1 t1 left join
+   (tbl_anti t2 left join tbl_anti t3 on t2.c = t3.c) on t1.unique1 = t2.b
+ where t3.a is null;
+-                QUERY PLAN                 
+--------------------------------------------
+- Hash Right Join
+-   Hash Cond: (t2.b = t1.unique1)
++                  QUERY PLAN                  
++----------------------------------------------
++ Merge Right Join
++   Merge Cond: (t3.c = t2.c)
+    Filter: (t3.a IS NULL)
+-   ->  Merge Left Join
+-         Merge Cond: (t2.c = t3.c)
+-         ->  Sort
+-               Sort Key: t2.c
++   ->  Sort
++         Sort Key: t3.c
++         ->  Seq Scan on tbl_anti t3
++   ->  Sort
++         Sort Key: t2.c
++         ->  Hash Right Join
++               Hash Cond: (t2.b = t1.unique1)
+                ->  Seq Scan on tbl_anti t2
+-         ->  Sort
+-               Sort Key: t3.c
+-               ->  Seq Scan on tbl_anti t3
+-   ->  Hash
+-         ->  Seq Scan on tenk1 t1
++               ->  Hash
++                     ->  Seq Scan on tenk1 t1
+ (13 rows)
+ 
+ -- Test that quals made redundant by reducing an outer join to an antijoin are
+@@ -3433,16 +3432,8 @@
+          ->  Seq Scan on tt4x t1
+    ->  Sort
+          Sort Key: t2.c2
+-         ->  Merge Right Join
+-               Merge Cond: (t5.c1 = t3.c2)
+-               ->  Merge Join
+-                     Merge Cond: (t4.c2 = t5.c1)
+-                     ->  Sort
+-                           Sort Key: t4.c2
+-                           ->  Seq Scan on tt4x t4
+-                     ->  Sort
+-                           Sort Key: t5.c1
+-                           ->  Seq Scan on tt4x t5
++         ->  Merge Left Join
++               Merge Cond: (t3.c2 = t5.c1)
+                ->  Sort
+                      Sort Key: t3.c2
+                      ->  Merge Left Join
+@@ -3453,7 +3444,16 @@
+                            ->  Sort
+                                  Sort Key: t3.c1
+                                  ->  Seq Scan on tt4x t3
+-(27 rows)
++               ->  Materialize
++                     ->  Merge Join
++                           Merge Cond: (t4.c2 = t5.c1)
++                           ->  Sort
++                                 Sort Key: t4.c2
++                                 ->  Seq Scan on tt4x t4
++                           ->  Sort
++                                 Sort Key: t5.c1
++                                 ->  Seq Scan on tt4x t5
++(28 rows)
+ 
+ --
+ -- regression test for problems of the sort depicted in bug #3494
+@@ -5580,6 +5580,7 @@
+     10
+ (1 row)
+ 
++SET random_page_cost = 2;
+ explain (costs off)
+ select b.unique1 from
+   tenk1 a join tenk1 b on a.unique1 = b.unique2
+@@ -5621,6 +5622,7 @@
+         
+ (5 rows)
+ 
++RESET random_page_cost;
+ explain (costs off)
+ select * from
+ (
+@@ -5732,17 +5734,16 @@
+                           QUERY PLAN                           
+ ---------------------------------------------------------------
+  Nested Loop Left Join
+-   ->  Nested Loop Left Join
++   ->  Hash Right Join
++         Hash Cond: (b.thousand = a.unique1)
+          Filter: (COALESCE(b.twothousand, a.twothousand) = 44)
+-         ->  Index Scan using tenk1_unique2 on tenk1 a
+-               Index Cond: (unique2 < 10)
+-         ->  Bitmap Heap Scan on tenk1 b
+-               Recheck Cond: (thousand = a.unique1)
+-               ->  Bitmap Index Scan on tenk1_thous_tenthous
+-                     Index Cond: (thousand = a.unique1)
++         ->  Seq Scan on tenk1 b
++         ->  Hash
++               ->  Index Scan using tenk1_unique2 on tenk1 a
++                     Index Cond: (unique2 < 10)
+    ->  Index Scan using tenk1_unique2 on tenk1 c
+          Index Cond: (unique2 = 44)
+-(11 rows)
++(10 rows)
+ 
+ select a.unique1, b.unique1, c.unique1, coalesce(b.twothousand, a.twothousand)
+   from tenk1 a left join tenk1 b on b.thousand = a.unique1                        left join tenk1 c on c.unique2 = coalesce(b.twothousand, a.twothousand)
+@@ -7124,7 +7125,7 @@
+            ->  Seq Scan on int8_tbl c
+                  Filter: (q1 < b.unique1)
+    ->  Hash
+-         ->  Index Only Scan using onek_unique1 on onek a
++         ->  Seq Scan on onek a
+ (9 rows)
+ 
+ select a.unique1, b.unique2
+@@ -7399,22 +7400,23 @@
+     on t1.q2 = t2.q2
+   left join onek t4
+     on t2.q2 < t3.unique2;
+-                   QUERY PLAN                    
+--------------------------------------------------
++                     QUERY PLAN                      
++-----------------------------------------------------
+  Nested Loop Left Join
+    Join Filter: (t2.q2 < t3.unique2)
+    ->  Nested Loop Left Join
+-         Join Filter: (t2.q1 > t3.unique1)
+          ->  Hash Left Join
+                Hash Cond: (t1.q2 = t2.q2)
+                ->  Seq Scan on int8_tbl t1
+                ->  Hash
+                      ->  Seq Scan on int8_tbl t2
+-         ->  Materialize
+-               ->  Seq Scan on onek t3
++         ->  Bitmap Heap Scan on onek t3
++               Recheck Cond: (t2.q1 > unique1)
++               ->  Bitmap Index Scan on onek_unique1
++                     Index Cond: (unique1 < t2.q1)
+    ->  Materialize
+          ->  Seq Scan on onek t4
+-(13 rows)
++(14 rows)
+ 
+ -- bug #19460: we need to clean up RestrictInfos more than we had been doing
+ explain (costs off)
+@@ -7944,18 +7946,19 @@
+ explain (costs off)
+ select d.* from d left join (select distinct * from b) s
+   on d.a = s.id;
+-              QUERY PLAN              
+---------------------------------------
++                   QUERY PLAN                   
++------------------------------------------------
+  Merge Right Join
+    Merge Cond: (b.id = d.a)
+    ->  Unique
+-         ->  Sort
++         ->  Incremental Sort
+                Sort Key: b.id, b.c_id
+-               ->  Seq Scan on b
++               Presorted Key: b.id
++               ->  Index Scan using b_pkey on b
+    ->  Sort
+          Sort Key: d.a
+          ->  Seq Scan on d
+-(9 rows)
++(10 rows)
+ 
+ -- join removal is not possible when the subquery has DISTINCT ON and a
+ -- set-returning function that is not a DISTINCT ON column
+@@ -9864,33 +9867,34 @@
+ 		)
+ 	) _t2t3t4
+ ON sj_t1.id = _t2t3t4.id;
+-                                     QUERY PLAN                                      
+--------------------------------------------------------------------------------------
++                                        QUERY PLAN                                         
++-------------------------------------------------------------------------------------------
+  Nested Loop
+    Join Filter: (sj_t3.id = sj_t1.id)
+    ->  Nested Loop
+-         Join Filter: (sj_t2.id = sj_t3.id)
+-         ->  Nested Loop Semi Join
++         Join Filter: (sj_t3.id = sj_t2_1.id)
++         ->  Nested Loop
++               Join Filter: (sj_t2.id = sj_t3.id)
+                ->  Nested Loop
+-                     ->  HashAggregate
+-                           Group Key: sj_t3.id
++                     ->  Unique
+                            ->  Nested Loop
+-                                 ->  Seq Scan on sj_t4
++                                 ->  Index Only Scan using sj_t3_a_id_idx on sj_t3 sj_t3_1
++                                       Index Cond: (a = 1)
+                                  ->  Materialize
+-                                       ->  Bitmap Heap Scan on sj_t3
+-                                             Recheck Cond: (a = 1)
+-                                             ->  Bitmap Index Scan on sj_t3_a_id_idx
+-                                                   Index Cond: (a = 1)
+-                     ->  Index Only Scan using sj_t2_id_idx on sj_t2 sj_t2_1
+-                           Index Cond: (id = sj_t3.id)
+-               ->  Nested Loop
+-                     ->  Index Only Scan using sj_t3_a_id_idx on sj_t3 sj_t3_1
+-                           Index Cond: ((a = 1) AND (id = sj_t3.id))
+-                     ->  Seq Scan on sj_t4 sj_t4_1
+-         ->  Index Only Scan using sj_t2_id_idx on sj_t2
+-               Index Cond: (id = sj_t2_1.id)
++                                       ->  Seq Scan on sj_t4 sj_t4_1
++                     ->  Index Only Scan using sj_t2_id_idx on sj_t2
++                           Index Cond: (id = sj_t3_1.id)
++               ->  Materialize
++                     ->  Unique
++                           ->  Nested Loop
++                                 ->  Index Only Scan using sj_t3_a_id_idx on sj_t3
++                                       Index Cond: (a = 1)
++                                 ->  Materialize
++                                       ->  Seq Scan on sj_t4
++         ->  Index Only Scan using sj_t2_id_idx on sj_t2 sj_t2_1
++               Index Cond: (id = sj_t2.id)
+    ->  Seq Scan on sj_t1
+-(24 rows)
++(25 rows)
+ 
+ -- Check SJE interaction with aggpresorted optimization.
+ CREATE TEMP TABLE sje_agg (id int PRIMARY KEY, p int, q int);
+@@ -12301,7 +12305,7 @@
+ --      vacuum may reliably mark all blocks in the table all visible in the
+ --      visibility map.
+ CREATE TEMP TABLE skip_fetch (a INT, b INT) WITH (fillfactor=10);
+-INSERT INTO skip_fetch SELECT i % 3, i FROM generate_series(0,30) i;
++INSERT INTO skip_fetch SELECT i % 3, i FROM generate_series(0,120) i;
+ CREATE INDEX ON skip_fetch(a);
+ VACUUM (ANALYZE) skip_fetch;
+ SET enable_indexonlyscan = off;
+diff --git a/src/test/regress/expected/merge.out b/src/test/regress/expected/merge.out
+--- a/src/test/regress/expected/merge.out
++++ b/src/test/regress/expected/merge.out
+@@ -2496,13 +2496,13 @@
+ ON t.tid = sid1
+ WHEN MATCHED THEN
+ 	UPDATE SET val = val || ' ' || delta::text;
+-SELECT * FROM cj_target;
++SELECT * FROM cj_target ORDER BY tid, balance, val;
+  tid | balance |               val                
+ -----+---------+----------------------------------
++   1 |     110 | initial source2 200
++   1 |     220 | initial source2 200
++   2 |     320 | initial source2 300
+    3 |     400 | initial source2 updated by merge
+-   1 |     220 | initial source2 200
+-   1 |     110 | initial source2 200
+-   2 |     320 | initial source2 300
+ (4 rows)
+ 
+ -- try it with an outer join and PlaceHolderVar
+@@ -2512,13 +2512,13 @@
+ ON t.tid = fj.scat
+ WHEN NOT MATCHED THEN
+ 	INSERT (tid, balance, val) VALUES (fj.scat, fj.delta, fj.phv);
+-SELECT * FROM cj_target;
++SELECT * FROM cj_target ORDER BY tid, balance, val;
+  tid | balance |               val                
+ -----+---------+----------------------------------
++   1 |     110 | initial source2 200
++   1 |     220 | initial source2 200
++   2 |     320 | initial source2 300
+    3 |     400 | initial source2 updated by merge
+-   1 |     220 | initial source2 200
+-   1 |     110 | initial source2 200
+-   2 |     320 | initial source2 300
+   10 |     100 | join input
+   10 |     400 | join input
+   20 |     200 | join input
+diff --git a/src/test/regress/expected/partition_aggregate.out b/src/test/regress/expected/partition_aggregate.out
+--- a/src/test/regress/expected/partition_aggregate.out
++++ b/src/test/regress/expected/partition_aggregate.out
+@@ -1418,28 +1418,26 @@
+ -- When GROUP BY clause does not match; partial aggregation is performed for each partition.
+ EXPLAIN (COSTS OFF)
+ SELECT y, sum(x), avg(x), count(*) FROM pagg_tab_para GROUP BY y HAVING avg(x) < 12 ORDER BY 1, 2, 3;
+-                                        QUERY PLAN                                         
+--------------------------------------------------------------------------------------------
++                                     QUERY PLAN                                      
++-------------------------------------------------------------------------------------
+  Sort
+    Sort Key: pagg_tab_para.y, (sum(pagg_tab_para.x)), (avg(pagg_tab_para.x))
+-   ->  Finalize GroupAggregate
++   ->  Finalize HashAggregate
+          Group Key: pagg_tab_para.y
+          Filter: (avg(pagg_tab_para.x) < '12'::numeric)
+-         ->  Gather Merge
++         ->  Gather
+                Workers Planned: 2
+-               ->  Sort
+-                     Sort Key: pagg_tab_para.y
+-                     ->  Parallel Append
+-                           ->  Partial HashAggregate
+-                                 Group Key: pagg_tab_para.y
+-                                 ->  Parallel Seq Scan on pagg_tab_para_p1 pagg_tab_para
+-                           ->  Partial HashAggregate
+-                                 Group Key: pagg_tab_para_1.y
+-                                 ->  Parallel Seq Scan on pagg_tab_para_p2 pagg_tab_para_1
+-                           ->  Partial HashAggregate
+-                                 Group Key: pagg_tab_para_2.y
+-                                 ->  Parallel Seq Scan on pagg_tab_para_p3 pagg_tab_para_2
+-(19 rows)
++               ->  Parallel Append
++                     ->  Partial HashAggregate
++                           Group Key: pagg_tab_para.y
++                           ->  Parallel Seq Scan on pagg_tab_para_p1 pagg_tab_para
++                     ->  Partial HashAggregate
++                           Group Key: pagg_tab_para_1.y
++                           ->  Parallel Seq Scan on pagg_tab_para_p2 pagg_tab_para_1
++                     ->  Partial HashAggregate
++                           Group Key: pagg_tab_para_2.y
++                           ->  Parallel Seq Scan on pagg_tab_para_p3 pagg_tab_para_2
++(17 rows)
+ 
+ SELECT y, sum(x), avg(x), count(*) FROM pagg_tab_para GROUP BY y HAVING avg(x) < 12 ORDER BY 1, 2, 3;
+  y  |  sum  |         avg         | count 
+diff --git a/src/test/regress/expected/partition_join.out b/src/test/regress/expected/partition_join.out
+--- a/src/test/regress/expected/partition_join.out
++++ b/src/test/regress/expected/partition_join.out
+@@ -2743,17 +2743,17 @@
+                         QUERY PLAN                        
+ ----------------------------------------------------------
+  Hash Join
+-   Hash Cond: (t2.c = (t1.c)::text)
+-   ->  Append
+-         ->  Seq Scan on prt2_n_p1 t2_1
+-         ->  Seq Scan on prt2_n_p2 t2_2
++   Hash Cond: (t3.c = (t1.c)::text)
++   ->  Append
++         ->  Seq Scan on plt1_p1 t3_1
++         ->  Seq Scan on plt1_p2 t3_2
++         ->  Seq Scan on plt1_p3 t3_3
+    ->  Hash
+          ->  Hash Join
+-               Hash Cond: (t3.c = (t1.c)::text)
++               Hash Cond: (t2.c = (t1.c)::text)
+                ->  Append
+-                     ->  Seq Scan on plt1_p1 t3_1
+-                     ->  Seq Scan on plt1_p2 t3_2
+-                     ->  Seq Scan on plt1_p3 t3_3
++                     ->  Seq Scan on prt2_n_p1 t2_1
++                     ->  Seq Scan on prt2_n_p2 t2_2
+                ->  Hash
+                      ->  Append
+                            ->  Seq Scan on prt1_n_p1 t1_1
+@@ -2795,7 +2795,7 @@
+ insert into prtx1 select 1 + i%30, i, i
+   from generate_series(1,1000) i;
+ insert into prtx2 select 1 + i%30, i, i
+-  from generate_series(1,500) i, generate_series(1,10) j;
++  from generate_series(1,500) i, generate_series(1,40) j;
+ create index on prtx2 (b);
+ create index on prtx2 (c);
+ analyze prtx1;
+diff --git a/src/test/regress/expected/partition_prune.out b/src/test/regress/expected/partition_prune.out
+--- a/src/test/regress/expected/partition_prune.out
++++ b/src/test/regress/expected/partition_prune.out
+@@ -3044,6 +3044,7 @@
+ insert into xy_1 values(100,-10);
+ set enable_bitmapscan = 0;
+ set enable_indexscan = 0;
++set max_parallel_workers_per_gather = 0;
+ prepare ab_q6 as
+ select * from (
+ 	select tableoid::regclass,a,b from ab
+@@ -3092,6 +3093,7 @@
+ deallocate ab_q4;
+ deallocate ab_q5;
+ deallocate ab_q6;
++reset max_parallel_workers_per_gather;
+ -- UPDATE on a partition subtree has been seen to have problems.
+ insert into ab values (1,2);
+ select explain_analyze('
+diff --git a/src/test/regress/expected/predicate.out b/src/test/regress/expected/predicate.out
+--- a/src/test/regress/expected/predicate.out
++++ b/src/test/regress/expected/predicate.out
+@@ -452,11 +452,13 @@
+ -- Ensure that index pred_tab_exprs_idx is used
+ EXPLAIN (COSTS OFF)
+ SELECT * FROM pred_tab WHERE (a < 5 AND b IS NOT NULL AND c IS NOT NULL) IS TRUE;
+-                   QUERY PLAN                    
+--------------------------------------------------
+- Index Scan using pred_tab_exprs_idx on pred_tab
+-   Index Cond: ((a < 5) = true)
+-(2 rows)
++                  QUERY PLAN                   
++-----------------------------------------------
++ Bitmap Heap Scan on pred_tab
++   Filter: ((a < 5) IS TRUE)
++   ->  Bitmap Index Scan on pred_tab_exprs_idx
++         Index Cond: ((a < 5) = true)
++(4 rows)
+ 
+ SELECT * FROM pred_tab WHERE (a < 5 AND b IS NOT NULL AND c IS NOT NULL) IS TRUE;
+  a | b | c 
+@@ -470,11 +472,13 @@
+ -- Ensure that index pred_tab_pred_idx is used
+ EXPLAIN (COSTS OFF)
+ SELECT * FROM pred_tab WHERE a < 3 AND b IS NOT NULL AND c IS NOT NULL;
+-                   QUERY PLAN                   
+-------------------------------------------------
+- Index Scan using pred_tab_pred_idx on pred_tab
+-   Index Cond: (a < 3)
+-(2 rows)
++                  QUERY PLAN                  
++----------------------------------------------
++ Bitmap Heap Scan on pred_tab
++   Recheck Cond: (a < 3)
++   ->  Bitmap Index Scan on pred_tab_pred_idx
++         Index Cond: (a < 3)
++(4 rows)
+ 
+ SELECT * FROM pred_tab WHERE a < 3 AND b IS NOT NULL AND c IS NOT NULL;
+  a | b | c 
+diff --git a/src/test/regress/expected/rowsecurity.out b/src/test/regress/expected/rowsecurity.out
+--- a/src/test/regress/expected/rowsecurity.out
++++ b/src/test/regress/expected/rowsecurity.out
+@@ -590,18 +590,17 @@
+ (5 rows)
+ 
+ EXPLAIN (COSTS OFF) SELECT * FROM document NATURAL JOIN category WHERE f_leak(dtitle);
+-                                  QUERY PLAN                                   
+--------------------------------------------------------------------------------
+- Hash Join
+-   Hash Cond: (category.cid = document.cid)
++                               QUERY PLAN                                
++-------------------------------------------------------------------------
++ Nested Loop
+    InitPlan expr_1
+      ->  Index Scan using uaccount_pkey on uaccount
+            Index Cond: (pguser = CURRENT_USER)
+-   ->  Seq Scan on category
+-   ->  Hash
+-         ->  Seq Scan on document
+-               Filter: ((dlevel <= (InitPlan expr_1).col1) AND f_leak(dtitle))
+-(9 rows)
++   ->  Seq Scan on document
++         Filter: ((dlevel <= (InitPlan expr_1).col1) AND f_leak(dtitle))
++   ->  Index Scan using category_pkey on category
++         Index Cond: (cid = document.cid)
++(8 rows)
+ 
+ -- viewpoint from regress_rls_dave
+ SET SESSION AUTHORIZATION regress_rls_dave;
+@@ -654,18 +653,17 @@
+ (5 rows)
+ 
+ EXPLAIN (COSTS OFF) SELECT * FROM document NATURAL JOIN category WHERE f_leak(dtitle);
+-                                                          QUERY PLAN                                                          
+-------------------------------------------------------------------------------------------------------------------------------
+- Hash Join
+-   Hash Cond: (category.cid = document.cid)
++                                                       QUERY PLAN                                                       
++------------------------------------------------------------------------------------------------------------------------
++ Nested Loop
+    InitPlan expr_1
+      ->  Index Scan using uaccount_pkey on uaccount
+            Index Cond: (pguser = CURRENT_USER)
+-   ->  Seq Scan on category
+-   ->  Hash
+-         ->  Seq Scan on document
+-               Filter: ((cid <> 44) AND (cid <> 44) AND (cid < 50) AND (dlevel <= (InitPlan expr_1).col1) AND f_leak(dtitle))
+-(9 rows)
++   ->  Seq Scan on document
++         Filter: ((cid <> 44) AND (cid <> 44) AND (cid < 50) AND (dlevel <= (InitPlan expr_1).col1) AND f_leak(dtitle))
++   ->  Index Scan using category_pkey on category
++         Index Cond: (cid = document.cid)
++(8 rows)
+ 
+ -- 44 would technically fail for both p2r and p1r, but we should get an error
+ -- back from p1r for this because it sorts first
+diff --git a/src/test/regress/expected/rowtypes_alter.out b/src/test/regress/expected/rowtypes_alter.out
+--- a/src/test/regress/expected/rowtypes_alter.out
++++ b/src/test/regress/expected/rowtypes_alter.out
+@@ -1562,7 +1562,7 @@
+  t
+ (1 row)
+ 
+-INSERT INTO rta_toast VALUES (1, '\x4649584d45', repeat('c', 3000), repeat('e', 3000));
++INSERT INTO rta_toast VALUES (1, '\x4649584d45', repeat('c', 12000), repeat('e', 12000));
+ SELECT pg_column_compression(comp) IS NOT NULL AS comp_compressed,
+        (SELECT pg_relation_size(reltoastrelid) > 0 FROM pg_class
+          WHERE oid = 'rta_toast'::regclass) AS ext_out_of_line
+@@ -1581,7 +1581,7 @@
+   FROM (SELECT rta_toast_row() AS r OFFSET 0) s;
+  id |      b       | length | length 
+ ----+--------------+--------+--------
+-  1 | \x4649584d45 |   3000 |   3000
++  1 | \x4649584d45 |  12000 |  12000
+ (1 row)
+ 
+ SELECT split_part(r::text, ',', 2),
+@@ -1606,7 +1606,7 @@
+   FROM (SELECT ROW(0, b, ext)::rta_type AS r FROM rta_toast OFFSET 0) s;
+       b       | length 
+ --------------+--------
+- \x4649584d45 |   3000
++ \x4649584d45 |  12000
+ (1 row)
+ 
+ SELECT split_part(r::text, ',', 2)
+@@ -1627,7 +1627,7 @@
+   RAISE NOTICE 'r.b: %, length(r.ext): %', r.b, length(r.ext);
+ END;
+ $$;
+-NOTICE:  r.b: \x4649584d45, length(r.ext): 3000
++NOTICE:  r.b: \x4649584d45, length(r.ext): 12000
+ DROP TABLE rta_toast;
+ --
+ -- Parallel query
+diff --git a/src/test/regress/expected/select_views.out b/src/test/regress/expected/select_views.out
+--- a/src/test/regress/expected/select_views.out
++++ b/src/test/regress/expected/select_views.out
+@@ -1459,11 +1459,11 @@
+        WHERE f_leak(cnum) AND ymd >= '2011-10-01' AND ymd < '2011-11-01';
+                                   QUERY PLAN                                  
+ ------------------------------------------------------------------------------
+- Nested Loop
+-   Join Filter: (l.cid = r.cid)
++ Hash Join
++   Hash Cond: (r.cid = l.cid)
+    ->  Seq Scan on credit_usage r
+          Filter: ((ymd >= '10-01-2011'::date) AND (ymd < '11-01-2011'::date))
+-   ->  Materialize
++   ->  Hash
+          ->  Subquery Scan on l
+                Filter: f_leak(l.cnum)
+                ->  Hash Join
+@@ -1492,11 +1492,11 @@
+ ------------------------------------------------------------------------------------
+  Subquery Scan on my_credit_card_usage_secure
+    Filter: f_leak(my_credit_card_usage_secure.cnum)
+-   ->  Nested Loop
+-         Join Filter: (l.cid = r.cid)
++   ->  Hash Join
++         Hash Cond: (r.cid = l.cid)
+          ->  Seq Scan on credit_usage r
+                Filter: ((ymd >= '10-01-2011'::date) AND (ymd < '11-01-2011'::date))
+-         ->  Materialize
++         ->  Hash
+                ->  Hash Join
+                      Hash Cond: (r_1.cid = l.cid)
+                      ->  Seq Scan on credit_card r_1
+diff --git a/src/test/regress/expected/sqljson_queryfuncs.out b/src/test/regress/expected/sqljson_queryfuncs.out
+--- a/src/test/regress/expected/sqljson_queryfuncs.out
++++ b/src/test/regress/expected/sqljson_queryfuncs.out
+@@ -1547,7 +1547,7 @@
+ (1 row)
+ 
+ -- Test PASSING and toasted values
+-CREATE TABLE test_passing_toast (t text);
++CREATE TABLE test_passing_toast (t text) WITH (toast_tuple_target=2040);
+ ALTER TABLE test_passing_toast ALTER COLUMN t SET STORAGE EXTENDED;
+ INSERT INTO test_passing_toast(t)
+   SELECT repeat(string_agg(to_char(g.i, 'FM0000'), ''), 50)
+diff --git a/src/test/regress/expected/stats.out b/src/test/regress/expected/stats.out
+--- a/src/test/regress/expected/stats.out
++++ b/src/test/regress/expected/stats.out
+@@ -1661,7 +1661,7 @@
+ -- Insert tuples into the temporary table, generating extends in the stats.
+ -- Insert enough values that we need to reuse and write out dirty local
+ -- buffers, generating evictions and writes.
+-INSERT INTO test_io_local SELECT generate_series(1, 5000) as id, repeat('a', 200);
++INSERT INTO test_io_local SELECT generate_series(1, 5000) as id, repeat('a', 900);
+ -- Ensure the table is large enough to exceed our temp_buffers setting.
+ SELECT pg_relation_size('test_io_local') / current_setting('block_size')::int8 > 100;
+  ?column? 
+@@ -1965,7 +1965,7 @@
+ -- before running analyze. We disable autovacuum so that it does not
+ -- interfere with the test.
+ CREATE TABLE table_fillfactor (
+-  n char(1000)
++  n char(4000)
+ ) with (fillfactor=10, autovacuum_enabled=off);
+ INSERT INTO table_fillfactor
+ SELECT 'x' FROM generate_series(1,1000);
+diff --git a/src/test/regress/expected/strings.out b/src/test/regress/expected/strings.out
+--- a/src/test/regress/expected/strings.out
++++ b/src/test/regress/expected/strings.out
+@@ -2029,10 +2029,10 @@
+ (4 rows)
+ 
+ TRUNCATE TABLE toasttest;
+-INSERT INTO toasttest values (repeat('1234567890',300));
+-INSERT INTO toasttest values (repeat('1234567890',300));
+-INSERT INTO toasttest values (repeat('1234567890',300));
+-INSERT INTO toasttest values (repeat('1234567890',300));
++INSERT INTO toasttest values (repeat('1234567890',1200));
++INSERT INTO toasttest values (repeat('1234567890',1200));
++INSERT INTO toasttest values (repeat('1234567890',1200));
++INSERT INTO toasttest values (repeat('1234567890',1200));
+ -- expect >0 blocks
+ SELECT pg_relation_size(reltoastrelid) = 0 AS is_empty
+   FROM pg_class where relname = 'toasttest';
+@@ -2042,11 +2042,11 @@
+ (1 row)
+ 
+ TRUNCATE TABLE toasttest;
+-ALTER TABLE toasttest set (toast_tuple_target = 4080);
+-INSERT INTO toasttest values (repeat('1234567890',300));
+-INSERT INTO toasttest values (repeat('1234567890',300));
+-INSERT INTO toasttest values (repeat('1234567890',300));
+-INSERT INTO toasttest values (repeat('1234567890',300));
++ALTER TABLE toasttest set (toast_tuple_target = 16320);
++INSERT INTO toasttest values (repeat('1234567890',1200));
++INSERT INTO toasttest values (repeat('1234567890',1200));
++INSERT INTO toasttest values (repeat('1234567890',1200));
++INSERT INTO toasttest values (repeat('1234567890',1200));
+ -- expect 0 blocks
+ SELECT pg_relation_size(reltoastrelid) = 0 AS is_empty
+   FROM pg_class where relname = 'toasttest';
+@@ -2135,7 +2135,7 @@
+ -- Here, the first value is a varlena large enough to make it toasted and
+ -- stored uncompressed.  The second value is a short varlena, toasted
+ -- and stored uncompressed.
+-INSERT INTO toasttest values(repeat('1234', 1000), repeat('5678', 30));
++INSERT INTO toasttest values(repeat('1234', 4000), repeat('5678', 30));
+ SELECT reltoastrelid::regclass AS reltoastname FROM pg_class
+   WHERE oid = 'toasttest'::regclass \gset
+ -- There should be two values inserted in the toast relation.
+diff --git a/src/test/regress/expected/subselect.out b/src/test/regress/expected/subselect.out
+--- a/src/test/regress/expected/subselect.out
++++ b/src/test/regress/expected/subselect.out
+@@ -814,7 +814,7 @@
+                Output: t3.a, t3.b
+                ->  Gather Merge
+                      Output: t3.a, t3.b
+-                     Workers Planned: 2
++                     Workers Planned: 1
+                      ->  Sort
+                            Output: t3.a, t3.b
+                            Sort Key: t3.a, t3.b
+@@ -827,7 +827,7 @@
+                Output: t1.a, t1.b
+                ->  Gather Merge
+                      Output: t1.a, t1.b
+-                     Workers Planned: 2
++                     Workers Planned: 1
+                      ->  Sort
+                            Output: t1.a, t1.b
+                            Sort Key: t1.a
+@@ -3366,17 +3366,16 @@
+ SELECT * FROM onek
+   WHERE (unique1,ten) IN (VALUES (1,1), (20,0), (99,9), (17,99))
+   ORDER BY unique1;
+-                           QUERY PLAN                           
+-----------------------------------------------------------------
+- Nested Loop
+-   ->  Unique
+-         ->  Sort
+-               Sort Key: "*VALUES*".column1, "*VALUES*".column2
++                                          QUERY PLAN                                          
++----------------------------------------------------------------------------------------------
++ Sort
++   Sort Key: onek.unique1
++   ->  Hash Semi Join
++         Hash Cond: ((onek.unique1 = "*VALUES*".column1) AND (onek.ten = "*VALUES*".column2))
++         ->  Seq Scan on onek
++         ->  Hash
+                ->  Values Scan on "*VALUES*"
+-   ->  Index Scan using onek_unique1 on onek
+-         Index Cond: (unique1 = "*VALUES*".column1)
+-         Filter: ("*VALUES*".column2 = ten)
+-(8 rows)
++(7 rows)
+ 
+ EXPLAIN (COSTS OFF)
+ SELECT * FROM onek
+@@ -3597,7 +3596,7 @@
+                Sort Key: "*VALUES*".column1
+                ->  Values Scan on "*VALUES*"
+                      SubPlan any_1
+-                       ->  Index Only Scan using onek_unique2 on onek c
++                       ->  Seq Scan on onek c
+                              Filter: ((unique2)::double precision = ANY ('{0.479425538604203,2}'::double precision[]))
+    ->  Index Scan using onek_unique1 on onek t
+          Index Cond: (unique1 = "*VALUES*".column1)
+@@ -3735,21 +3734,22 @@
+     FROM not_null_tab t1
+     LEFT JOIN not_null_tab t2 ON t1.id = t2.id
+ );
+-                     QUERY PLAN                      
+------------------------------------------------------
+- Hash Anti Join
+-   Hash Cond: (not_null_tab.id = t1.id)
+-   ->  Seq Scan on not_null_tab
+-   ->  Hash
+-         ->  Merge Left Join
+-               Merge Cond: (t1.id = t2.id)
+-               ->  Sort
+-                     Sort Key: t1.id
+-                     ->  Seq Scan on not_null_tab t1
+-               ->  Sort
+-                     Sort Key: t2.id
+-                     ->  Seq Scan on not_null_tab t2
+-(12 rows)
++                  QUERY PLAN                   
++-----------------------------------------------
++ Merge Anti Join
++   Merge Cond: (not_null_tab.id = t1.id)
++   ->  Sort
++         Sort Key: not_null_tab.id
++         ->  Seq Scan on not_null_tab
++   ->  Merge Left Join
++         Merge Cond: (t1.id = t2.id)
++         ->  Sort
++               Sort Key: t1.id
++               ->  Seq Scan on not_null_tab t1
++         ->  Sort
++               Sort Key: t2.id
++               ->  Seq Scan on not_null_tab t2
++(13 rows)
+ 
+ -- No ANTI JOIN: inner side is defined NOT NULL but is nulled by outer join
+ EXPLAIN (COSTS OFF)
+@@ -3759,20 +3759,21 @@
+     FROM not_null_tab t1
+     LEFT JOIN not_null_tab t2 ON t1.id = t2.id
+ );
+-                        QUERY PLAN                        
+-----------------------------------------------------------
++                      QUERY PLAN                       
++-------------------------------------------------------
+  Seq Scan on not_null_tab
+-   Filter: (NOT (ANY (id = (hashed SubPlan any_1).col1)))
++   Filter: (NOT (ANY (id = (SubPlan any_1).col1)))
+    SubPlan any_1
+-     ->  Merge Left Join
+-           Merge Cond: (t1.id = t2.id)
+-           ->  Sort
+-                 Sort Key: t1.id
+-                 ->  Seq Scan on not_null_tab t1
+-           ->  Sort
+-                 Sort Key: t2.id
+-                 ->  Seq Scan on not_null_tab t2
+-(11 rows)
++     ->  Materialize
++           ->  Merge Left Join
++                 Merge Cond: (t1.id = t2.id)
++                 ->  Sort
++                       Sort Key: t1.id
++                       ->  Seq Scan on not_null_tab t1
++                 ->  Sort
++                       Sort Key: t2.id
++                       ->  Seq Scan on not_null_tab t2
++(12 rows)
+ 
+ -- ANTI JOIN: outer side is defined NOT NULL, inner side is forced nonnullable
+ -- by qual clause
+@@ -3784,21 +3785,22 @@
+     LEFT JOIN not_null_tab t2 ON t1.id = t2.id
+     WHERE t2.id IS NOT NULL
+ );
+-                     QUERY PLAN                      
+------------------------------------------------------
+- Hash Anti Join
+-   Hash Cond: (not_null_tab.id = t2.id)
+-   ->  Seq Scan on not_null_tab
+-   ->  Hash
+-         ->  Merge Join
+-               Merge Cond: (t1.id = t2.id)
+-               ->  Sort
+-                     Sort Key: t1.id
+-                     ->  Seq Scan on not_null_tab t1
+-               ->  Sort
+-                     Sort Key: t2.id
+-                     ->  Seq Scan on not_null_tab t2
+-(12 rows)
++                  QUERY PLAN                   
++-----------------------------------------------
++ Merge Anti Join
++   Merge Cond: (not_null_tab.id = t2.id)
++   ->  Sort
++         Sort Key: not_null_tab.id
++         ->  Seq Scan on not_null_tab
++   ->  Merge Join
++         Merge Cond: (t1.id = t2.id)
++         ->  Sort
++               Sort Key: t1.id
++               ->  Seq Scan on not_null_tab t1
++         ->  Sort
++               Sort Key: t2.id
++               ->  Seq Scan on not_null_tab t2
++(13 rows)
+ 
+ -- ANTI JOIN: outer side is defined NOT NULL, inner side is forced nonnullable
+ -- by qual clause
+@@ -3810,22 +3812,23 @@
+     LEFT JOIN null_tab t2 ON t1.id = t2.id
+     WHERE t1.id IS NOT NULL
+ );
+-                     QUERY PLAN                     
+-----------------------------------------------------
+- Hash Anti Join
+-   Hash Cond: (not_null_tab.id = t1.id)
+-   ->  Seq Scan on not_null_tab
+-   ->  Hash
+-         ->  Merge Left Join
+-               Merge Cond: (t1.id = t2.id)
+-               ->  Sort
+-                     Sort Key: t1.id
+-                     ->  Seq Scan on null_tab t1
+-                           Filter: (id IS NOT NULL)
+-               ->  Sort
+-                     Sort Key: t2.id
+-                     ->  Seq Scan on null_tab t2
+-(13 rows)
++                  QUERY PLAN                  
++----------------------------------------------
++ Merge Anti Join
++   Merge Cond: (not_null_tab.id = t1.id)
++   ->  Sort
++         Sort Key: not_null_tab.id
++         ->  Seq Scan on not_null_tab
++   ->  Merge Left Join
++         Merge Cond: (t1.id = t2.id)
++         ->  Sort
++               Sort Key: t1.id
++               ->  Seq Scan on null_tab t1
++                     Filter: (id IS NOT NULL)
++         ->  Sort
++               Sort Key: t2.id
++               ->  Seq Scan on null_tab t2
++(14 rows)
+ 
+ -- ANTI JOIN: outer side is defined NOT NULL, inner side is forced nonnullable
+ -- by qual clause
+diff --git a/src/test/regress/expected/tablesample.out b/src/test/regress/expected/tablesample.out
+--- a/src/test/regress/expected/tablesample.out
++++ b/src/test/regress/expected/tablesample.out
+@@ -1,7 +1,7 @@
+ CREATE TABLE test_tablesample (id int, name text) WITH (fillfactor=10);
+ -- use fillfactor so we don't have to load too much data to get multiple pages
+ INSERT INTO test_tablesample
+-  SELECT i, repeat(i::text, 200) FROM generate_series(0, 9) s(i);
++  SELECT i, repeat(i::text, 900) FROM generate_series(0, 9) s(i);
+ SELECT t.id FROM test_tablesample AS t TABLESAMPLE SYSTEM (50) REPEATABLE (0);
+  id 
+ ----
+diff --git a/src/test/regress/expected/temp.out b/src/test/regress/expected/temp.out
+--- a/src/test/regress/expected/temp.out
++++ b/src/test/regress/expected/temp.out
+@@ -416,7 +416,7 @@
+ \c
+ SET temp_buffers = 100;
+ CREATE TEMPORARY TABLE test_temp(a int not null unique, b TEXT not null, cnt int not null);
+-INSERT INTO test_temp SELECT generate_series(1, 10000) as id, repeat('a', 200), 0;
++INSERT INTO test_temp SELECT generate_series(1, 10000) as id, repeat('a', 900), 0;
+ -- should be at least 2x as large than temp_buffers
+ SELECT pg_relation_size('test_temp') / current_setting('block_size')::int8 > 200;
+  ?column? 
+diff --git a/src/test/regress/expected/tidrangescan.out b/src/test/regress/expected/tidrangescan.out
+--- a/src/test/regress/expected/tidrangescan.out
++++ b/src/test/regress/expected/tidrangescan.out
+@@ -29,7 +29,7 @@
+ (0 rows)
+ 
+ -- insert enough tuples to fill at least two pages
+-INSERT INTO tidrangescan SELECT i,repeat('x', 100) FROM generate_series(1,200) AS s(i);
++INSERT INTO tidrangescan SELECT i,repeat('x', 560) FROM generate_series(1,200) AS s(i);
+ -- remove all tuples after the 10th tuple on each page.  Trying to ensure
+ -- we get the same layout with all CPU architectures and smaller than standard
+ -- page sizes.
+@@ -333,7 +333,7 @@
+ WITH (fillfactor = 10);
+ -- Insert enough tuples such that each page gets 5 tuples with fillfactor = 10
+ INSERT INTO parallel_tidrangescan
+-SELECT i, repeat('x', 100) FROM generate_series(1,200) AS s(i);
++SELECT i, repeat('x', 560) FROM generate_series(1,200) AS s(i);
+ -- Ensure there are 40 pages for parallel test
+ SELECT min(ctid), max(ctid) FROM parallel_tidrangescan;
+   min  |  max   
+diff --git a/src/test/regress/expected/tsearch.out b/src/test/regress/expected/tsearch.out
+--- a/src/test/regress/expected/tsearch.out
++++ b/src/test/regress/expected/tsearch.out
+@@ -527,10 +527,10 @@
+ ERROR:  unrecognized parameter "foo"
+ CREATE INDEX wowidx1 ON test_tsvector USING gist (a tsvector_ops(siglen=0));
+ ERROR:  value 0 out of bounds for option "siglen"
+-DETAIL:  Valid values are between "1" and "2024".
+-CREATE INDEX wowidx1 ON test_tsvector USING gist (a tsvector_ops(siglen=2048));
+-ERROR:  value 2048 out of bounds for option "siglen"
+-DETAIL:  Valid values are between "1" and "2024".
++DETAIL:  Valid values are between "1" and "8168".
++CREATE INDEX wowidx1 ON test_tsvector USING gist (a tsvector_ops(siglen=8192));
++ERROR:  value 8192 out of bounds for option "siglen"
++DETAIL:  Valid values are between "1" and "8168".
+ CREATE INDEX wowidx1 ON test_tsvector USING gist (a tsvector_ops(siglen=100,foo='bar'));
+ ERROR:  unrecognized parameter "foo"
+ CREATE INDEX wowidx1 ON test_tsvector USING gist (a tsvector_ops(siglen=100, siglen = 200));
+@@ -870,14 +870,19 @@
+ RESET enable_indexscan;
+ RESET enable_bitmapscan;
+ DROP INDEX wowidx;
+--- Check picksplit with only two entries.
++-- Check picksplit with wide INCLUDE entries on 32 KiB pages.
+ CREATE TABLE test_tsvector_wide (a tsvector, b text);
+--- The EXTERNAL INCLUDE column means that two index tuples do not fit on
+--- one leaf page.  The second INSERT splits that page.
++-- Six 5000-byte INCLUDE values fit on one leaf. The seventh forces a split.
+ ALTER TABLE test_tsvector_wide ALTER COLUMN b SET STORAGE EXTERNAL;
+-CREATE INDEX ON test_tsvector_wide USING gist (a) INCLUDE (b);
+-INSERT INTO test_tsvector_wide VALUES ('foo', repeat('x', 5000));
+-INSERT INTO test_tsvector_wide SELECT 'bar', b FROM test_tsvector_wide;
++CREATE INDEX wide_gist_idx ON test_tsvector_wide USING gist (a) INCLUDE (b);
++INSERT INTO test_tsvector_wide SELECT 'foo', repeat('x', 5000) FROM generate_series(1,6);
++INSERT INTO test_tsvector_wide SELECT 'bar', b FROM test_tsvector_wide LIMIT 1;
++SELECT pg_relation_size('wide_gist_idx') > current_setting('block_size')::int AS split;
++ split 
++-------
++ t
++(1 row)
++
+ SET enable_seqscan = off;
+ SELECT count(*) FROM test_tsvector_wide WHERE a @@ 'bar';
+  count 
+diff --git a/src/test/regress/expected/updatable_views.out b/src/test/regress/expected/updatable_views.out
+--- a/src/test/regress/expected/updatable_views.out
++++ b/src/test/regress/expected/updatable_views.out
+@@ -498,18 +498,20 @@
+ (6 rows)
+ 
+ SET jit_above_cost = 0;
++WITH actions AS (
+ MERGE INTO rw_view1 t
+   USING (VALUES (0, 'ROW 0'), (1, 'ROW 1'),
+                 (2, 'ROW 2'), (3, 'ROW 3')) AS v(a,b) ON t.a = v.a
+   WHEN MATCHED AND t.a <= 1 THEN UPDATE SET b = v.b
+   WHEN MATCHED THEN DELETE
+   WHEN NOT MATCHED AND a > 0 THEN INSERT (a) VALUES (v.a)
+-  RETURNING merge_action(), v.*, old, new, old.*, new.*, t.*;
++  RETURNING merge_action(), v.*, old, new, old.*, new.*, t.*
++) SELECT * FROM actions ORDER BY 2;
+  merge_action | a |   b   |             old              |                  new                   | a |   b   |   c   |    d     | a |      b      |   c   |       d        | a |      b      |   c   |       d        
+ --------------+---+-------+------------------------------+----------------------------------------+---+-------+-------+----------+---+-------------+-------+----------------+---+-------------+-------+----------------
+  UPDATE       | 1 | ROW 1 | (1,"Row 1",Const,"b: Row 1") | (1,"ROW 1",Const,"b: ROW 1")           | 1 | Row 1 | Const | b: Row 1 | 1 | ROW 1       | Const | b: ROW 1       | 1 | ROW 1       | Const | b: ROW 1
++ INSERT       | 2 | ROW 2 |                              | (2,Unspecified,Const,"b: Unspecified") |   |       |       |          | 2 | Unspecified | Const | b: Unspecified | 2 | Unspecified | Const | b: Unspecified
+  DELETE       | 3 | ROW 3 | (3,"Row 3",Const,"b: Row 3") |                                        | 3 | Row 3 | Const | b: Row 3 |   |             |       |                | 3 | Row 3       | Const | b: Row 3
+- INSERT       | 2 | ROW 2 |                              | (2,Unspecified,Const,"b: Unspecified") |   |       |       |          | 2 | Unspecified | Const | b: Unspecified | 2 | Unspecified | Const | b: Unspecified
+ (3 rows)
+ 
+ SET jit_above_cost TO DEFAULT;
+@@ -580,18 +582,14 @@
+ MERGE INTO rw_view1 t
+   USING (SELECT * FROM generate_series(1,5)) AS s(a) ON t.a = s.a
+   WHEN MATCHED THEN UPDATE SET b = 'Updated';
+-                            QUERY PLAN                             
+--------------------------------------------------------------------
++                                  QUERY PLAN                                   
++-------------------------------------------------------------------------------
+  Merge on base_tbl
+-   ->  Hash Join
+-         Hash Cond: (base_tbl.a = generate_series.generate_series)
+-         ->  Bitmap Heap Scan on base_tbl
+-               Recheck Cond: (a > 0)
+-               ->  Bitmap Index Scan on base_tbl_pkey
+-                     Index Cond: (a > 0)
+-         ->  Hash
+-               ->  Function Scan on generate_series
+-(9 rows)
++   ->  Nested Loop
++         ->  Function Scan on generate_series
++         ->  Index Scan using base_tbl_pkey on base_tbl
++               Index Cond: ((a = generate_series.generate_series) AND (a > 0))
++(5 rows)
+ 
+ EXPLAIN (costs off)
+ MERGE INTO rw_view1 t
+@@ -614,18 +612,14 @@
+ MERGE INTO rw_view1 t
+   USING (SELECT * FROM generate_series(1,5)) AS s(a) ON t.a = s.a
+   WHEN NOT MATCHED THEN INSERT (a) VALUES (s.a);
+-                            QUERY PLAN                             
+--------------------------------------------------------------------
++                                  QUERY PLAN                                   
++-------------------------------------------------------------------------------
+  Merge on base_tbl
+-   ->  Hash Right Join
+-         Hash Cond: (base_tbl.a = generate_series.generate_series)
+-         ->  Bitmap Heap Scan on base_tbl
+-               Recheck Cond: (a > 0)
+-               ->  Bitmap Index Scan on base_tbl_pkey
+-                     Index Cond: (a > 0)
+-         ->  Hash
+-               ->  Function Scan on generate_series
+-(9 rows)
++   ->  Nested Loop Left Join
++         ->  Function Scan on generate_series
++         ->  Index Scan using base_tbl_pkey on base_tbl
++               Index Cond: ((a = generate_series.generate_series) AND (a > 0))
++(5 rows)
+ 
+ -- it's still updatable if we add a DO ALSO rule
+ CREATE TABLE base_tbl_hist(ts timestamptz default now(), a int, b text);
+@@ -3037,14 +3031,14 @@
+ MERGE INTO rw_view1 t
+   USING (VALUES ('Tom'), ('Dick'), ('Harry')) AS v(person) ON t.person = v.person
+   WHEN MATCHED AND snoop(t.person) THEN UPDATE SET person = v.person;
+-                         QUERY PLAN                          
+--------------------------------------------------------------
++                        QUERY PLAN                         
++-----------------------------------------------------------
+  Merge on base_tbl
+-   ->  Nested Loop
+-         Join Filter: (base_tbl.person = "*VALUES*".column1)
++   ->  Hash Join
++         Hash Cond: (base_tbl.person = "*VALUES*".column1)
+          ->  Seq Scan on base_tbl
+                Filter: (visibility = 'public'::text)
+-         ->  Materialize
++         ->  Hash
+                ->  Values Scan on "*VALUES*"
+ (7 rows)
+ 
+@@ -3142,8 +3136,9 @@
+          Join Filter: (base_tbl.person = "*VALUES*".column1)
+          ->  Seq Scan on base_tbl
+                Filter: ((visibility = 'public'::text) AND snoop(person))
+-         ->  Values Scan on "*VALUES*"
+-(6 rows)
++         ->  Materialize
++               ->  Values Scan on "*VALUES*"
++(7 rows)
+ 
+ DROP TABLE base_tbl CASCADE;
+ NOTICE:  drop cascades to 2 other objects
+diff --git a/src/test/regress/expected/vacuum.out b/src/test/regress/expected/vacuum.out
+--- a/src/test/regress/expected/vacuum.out
++++ b/src/test/regress/expected/vacuum.out
+@@ -689,12 +689,12 @@
+ CREATE TABLE vac_rewrite_toast (id int, f1 TEXT STORAGE plain);
+ -- Insert tuple large enough to trigger toast storage on rewrite, still
+ -- small enough to fit on a page.
+-INSERT INTO vac_rewrite_toast values (1, repeat('a', 7000));
++INSERT INTO vac_rewrite_toast values (1, repeat('a', 28000));
+ -- Switch to external storage to force toast table usage.
+ ALTER TABLE vac_rewrite_toast ALTER COLUMN f1 SET STORAGE EXTERNAL;
+ -- This second tuple is toasted, its value should still be the
+ -- same after rewrite.
+-INSERT INTO vac_rewrite_toast values (2, repeat('a', 7000));
++INSERT INTO vac_rewrite_toast values (2, repeat('a', 28000));
+ SELECT pg_column_toast_chunk_id(f1) AS id_2_chunk FROM vac_rewrite_toast
+   WHERE id = 2 \gset
+ -- Check initial state of the data.
+@@ -732,7 +732,7 @@
+ DROP TABLE vac_rewrite_toast;
+ -- Test estimates when on-access VM setting lets VACUUM skip most pages.
+ CREATE TEMP TABLE vac_reltuples_new AS
+-  SELECT g AS a, repeat('x', 100) AS b FROM generate_series(1, 4000) g;
++  SELECT g AS a, repeat('x', 400) AS b FROM generate_series(1, 4000) g;
+ SELECT count(*) FROM vac_reltuples_new;
+  count 
+ -------
+@@ -759,7 +759,7 @@
+ TRUNCATE vac_reltuples_new;
+ VACUUM vac_reltuples_new;
+ INSERT INTO vac_reltuples_new
+-  SELECT g, repeat('x', 100) FROM generate_series(1, 4000) g;
++  SELECT g, repeat('x', 400) FROM generate_series(1, 4000) g;
+ SELECT count(*) FROM vac_reltuples_new;
+  count 
+ -------
+@@ -789,7 +789,7 @@
+ 
+ -- Preserve a valid estimate when the only scanned tail pages were new.
+ CREATE TEMP TABLE vac_reltuples_known AS
+-  SELECT g AS a, repeat('x', 100) AS b FROM generate_series(1, 4000) g;
++  SELECT g AS a, repeat('x', 400) AS b FROM generate_series(1, 4000) g;
+ ANALYZE vac_reltuples_known;
+ SELECT count(*) FROM vac_reltuples_known;
+  count 
+@@ -807,7 +807,7 @@
+ 
+ -- Scale a valid prior density when the relation has grown.
+ INSERT INTO vac_reltuples_known
+-  SELECT g, repeat('x', 100) FROM generate_series(4001, 8000) g;
++  SELECT g, repeat('x', 400) FROM generate_series(4001, 8000) g;
+ SELECT count(*) FROM vac_reltuples_known;
+  count 
+ -------
+diff --git a/src/test/regress/expected/vacuum_parallel.out b/src/test/regress/expected/vacuum_parallel.out
+--- a/src/test/regress/expected/vacuum_parallel.out
++++ b/src/test/regress/expected/vacuum_parallel.out
+@@ -1,5 +1,5 @@
+ SET max_parallel_maintenance_workers TO 4;
+-SET min_parallel_index_scan_size TO '128kB';
++SET min_parallel_index_scan_size TO '192kB';
+ -- Bug #17245: Make sure that we don't totally fail to VACUUM individual indexes that
+ -- happen to be below min_parallel_index_scan_size during parallel VACUUM:
+ CREATE TABLE parallel_vacuum_table (a int) WITH (autovacuum_enabled = off);
+diff --git a/src/test/regress/expected/window.out b/src/test/regress/expected/window.out
+--- a/src/test/regress/expected/window.out
++++ b/src/test/regress/expected/window.out
+@@ -5699,14 +5699,14 @@
+ FROM tenk1 t1 INNER JOIN tenk1 t2 ON t1.unique1 = t2.tenthous
+ WHERE t2.two = 1
+ LIMIT 1;
+-                            QUERY PLAN                             
+--------------------------------------------------------------------
++                     QUERY PLAN                      
++-----------------------------------------------------
+  Limit
+    ->  WindowAgg
+          Window: w1 AS ()
+          ->  Hash Join
+                Hash Cond: (t1.unique1 = t2.tenthous)
+-               ->  Index Only Scan using tenk1_unique1 on tenk1 t1
++               ->  Seq Scan on tenk1 t1
+                ->  Hash
+                      ->  Seq Scan on tenk1 t2
+                            Filter: (two = 1)
+diff --git a/src/test/regress/expected/with.out b/src/test/regress/expected/with.out
+--- a/src/test/regress/expected/with.out
++++ b/src/test/regress/expected/with.out
+@@ -678,16 +678,16 @@
+ with x as materialized (select unique1 from tenk1 b)
+ select count(*) from tenk1 a
+   where unique1 in (select * from x);
+-                         QUERY PLAN                         
+-------------------------------------------------------------
++                            QUERY PLAN                            
++------------------------------------------------------------------
+  Aggregate
+    CTE x
+      ->  Index Only Scan using tenk1_unique1 on tenk1 b
+-   ->  Hash Semi Join
+-         Hash Cond: (a.unique1 = x.unique1)
+-         ->  Index Only Scan using tenk1_unique1 on tenk1 a
++   ->  Hash Right Semi Join
++         Hash Cond: (x.unique1 = a.unique1)
++         ->  CTE Scan on x
+          ->  Hash
+-               ->  CTE Scan on x
++               ->  Index Only Scan using tenk1_unique1 on tenk1 a
+ (8 rows)
+ 
+ explain (costs off)

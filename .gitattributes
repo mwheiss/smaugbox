@@ -1,0 +1,2 @@
+# pg_regress compares psql's padded column headings byte for byte.
+packaging/postgresql-19-regress-32k.patch whitespace=-blank-at-eol,-space-before-tab
