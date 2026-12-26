@@ -1,13 +1,13 @@
 # SmaugBox
 
 SmaugBox packages PGDG PostgreSQL 19 and pgvector for RHEL 10 x86_64. The
-PostgreSQL build uses 32 KiB data pages. The pgvector HNSW limits on that build
-are 8,000 FP32 coordinates, 16,000 FP16 coordinates, and 256,000 bits. IVFFlat
-uses the upstream limits.
+PostgreSQL build uses 32 KiB data pages. Both HNSW and IVFFlat support
+8,000 FP32 coordinates, 16,000 FP16 coordinates, and 256,000 bits.
 
 - [COPR project and build logs](https://copr.fedorainfracloud.org/coprs/mheiss/smaugbox/)
 - [Exact PGDG source RPM names and SHA-256 digests](packaging/sources.json)
-- [pgvector patch](packaging/hnsw-32k.patch)
+- [HNSW limit patch](packaging/hnsw-32k.patch)
+- [IVFFlat storage patch](packaging/ivfflat-32k.patch) and [boundary tests](packaging/ivfflat-32k-tests.patch)
 
 ## Packaging
 
@@ -27,11 +27,18 @@ python3 packaging/sources.py srpm --outdir build
 
 The script checks the PGDG signing key, each RPM signature, and each pinned
 checksum. COPR uses the same command through [its Makefile](.copr/Makefile).
-The RPM `%check` phase runs the [complete PostgreSQL core schedule](tests/postgresql.md)
+For a binary rebuild, enable the SmaugBox COPR repository in the build
+root. The previous published RPM is a build dependency for the [in-place
+upgrade test](tests/upgrade.py). The baseline is release
+`19.0-1.pgdg3.vector1.0.0.pgdg1.3.4.el10` or later. A missing baseline
+blocks the build. No existing database is used.
+
+The RPM `%check` phase runs the upgrade, [complete PostgreSQL core schedule](tests/postgresql.md)
 and [pgvector SQL and TAP suites](tests/pgvector.md) against the staged
 installation. The [regression runner](tests/regress.sh) requires at least
 243 core tests, 14 pgvector SQL tests and 1,272 TAP assertions in 48 files.
-The [pgvector acceptance suite](tests/validate.py) then exercises synthetic
+The [pgvector acceptance suite](tests/validate.py) then exercises both index
+methods in separate clusters. It uses synthetic
 4,096-dimensional FP32 vectors and all three maximum dimensions, checks index
 plans and recall, performs concurrent inserts, vacuum and reindex, and verifies
 crash recovery and a physical restore. All suites must pass for COPR to
@@ -55,10 +62,13 @@ The optional `smaugbox19.service` expects a fresh cluster at
 `/run/smaugbox19`. Initialize it explicitly under the `postgres` account with
 `initdb --auth-local=peer --auth-host=scram-sha-256` before starting the service.
 
-Use the SmaugBox binaries for physical backup and recovery. For a logical
-restore to 8 KiB PostgreSQL 19, install compatible pgvector, omit the custom
-HNSW indexes from the `pg_restore` table of contents, and use exact search
-over the restored vectors. To exercise that route with disposable installations:
+Use compatible SmaugBox binaries for physical backup and recovery. Before
+downgrading to a build without wide IVFFlat support, drop the affected
+indexes while the current binaries are still installed. Keep the table data.
+For a logical restore to 8 KiB PostgreSQL 19, install compatible pgvector,
+omit unsupported HNSW and IVFFlat indexes from the `pg_restore` table of
+contents, and use exact search over the restored vectors. Exercise that
+route with disposable installations using the following command.
 
 ```sh
 python3 tests/validate.py /path/to/smaugbox/bin --stock-bin /path/to/stock-pg19/bin

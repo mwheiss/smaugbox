@@ -1,6 +1,6 @@
 # pgvector 1.0.0 regression review
 
-The [test patch](../packaging/pgvector-32k-tests.patch) changes six SQL
+The [base test patch](../packaging/pgvector-32k-tests.patch) changes six SQL
 fixtures, their expected outputs, and two Perl fixtures. It lives separately
 from the [HNSW runtime patch](../packaging/hnsw-32k.patch).
 
@@ -37,6 +37,34 @@ Each failed with one MiB less. The empty-table cases still run at 1 MiB.
   PostgreSQL, the original three 1,024D vectors fit inline. Three 4,096D
   vectors use TOAST successfully and exceed the row limit under PLAIN storage.
   The original error and exit-status assertions still apply.
+
+## IVFFlat format and upgrade checks
+
+The [IVFFlat patch](../packaging/ivfflat-32k.patch) keeps upstream
+`IndexTuple` storage through 2,000 vector dimensions, 4,000 halfvec
+dimensions and 64,000 bits. Above those limits on 32 KiB builds, each
+entry stores the heap row identifier and one aligned, uncompressed datum.
+The page line pointer stores the entry length. A separate metapage magic
+identifies this format, with version 1 and a 32-bit dimension field.
+Standard list pages and generic WAL are unchanged. Older pgvector
+readers check the magic but ignore the version.
+
+The [separate fixture patch](../packaging/ivfflat-32k-tests.patch)
+checks the same limits as HNSW. The [upgrade test](upgrade.py) creates
+indexes with the previous installed RPM, stops that server, and starts the
+staged server on the same files. It compares the cluster identifier, index
+file numbers, data fingerprints and ordered search results before writing
+to the indexes. The first upgrade uses four legacy indexes. Subsequent
+builds also read eight wide indexes, including 65,536 bits and all maxima.
+All runs check page reuse after VACUUM and read the indexes after a restart.
+
+The [acceptance suite](validate.py) confirms a parallel build, checks
+one-probe lookup of a new row and probes all four lists for comparison
+with exact search. Measure production recall separately with representative data.
+It sets `maintenance_work_mem` to 384 MiB for the four-list test builds.
+For larger workloads, budget separately for samples and clustering.
+For example, 10,000 4,096D FP32 samples alone take about 156 MiB.
+At this dimension only one full entry fits per page.
 
 ## Build checks
 

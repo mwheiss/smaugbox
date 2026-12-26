@@ -6,7 +6,7 @@
 
 Name:           smaugbox19
 Version:        %{postgres_version}
-Release:        %{postgres_release}.pgdg%{postgres_el_minor}.vector%{vector_version}.pgdg%{vector_release}.%{vector_el_minor}.4%{?dist}
+Release:        %{postgres_release}.pgdg%{postgres_el_minor}.vector%{vector_version}.pgdg%{vector_release}.%{vector_el_minor}.5%{?dist}
 Summary:        PostgreSQL 19 with 32 KiB pages and pgvector
 License:        PostgreSQL
 URL:            https://github.com/mwheiss/smaugbox
@@ -17,6 +17,7 @@ Source2:        validate.py
 Source3:        smaugbox19.service
 Source4:        postgresql-19-sysusers.conf
 Source5:        regress.sh
+Source6:        upgrade.py
 Patch0:         postgresql-19-rpm-pgsql.patch
 Patch1:         postgresql-19-conf.patch
 Patch2:         postgresql-19-var-run-socket.patch
@@ -24,7 +25,12 @@ Patch3:         postgresql-19-perl-rpath.patch
 Patch4:         hnsw-32k.patch
 Patch5:         postgresql-19-regress-32k.patch
 Patch6:         pgvector-32k-tests.patch
+Patch7:         ivfflat-32k.patch
+Patch8:         ivfflat-32k-tests.patch
 
+# Exercise the preceding published binaries in the isolated build root.
+BuildRequires:  smaugbox19 >= 19.0-1.pgdg3.vector1.0.0.pgdg1.3.4
+BuildRequires:  rpm
 BuildRequires:  gcc, make, bison, flex, perl, patch, python3
 BuildRequires:  diffutils, gzip
 BuildRequires:  perl-IPC-Run, perl-Test-Harness, perl-Test-Simple, perl-Time-HiRes
@@ -36,7 +42,7 @@ BuildRequires:  libcurl-devel, liburing-devel, systemd-devel, systemd-rpm-macros
 %description
 PostgreSQL 19, client tools, and pgvector built together from PGDG sources.
 This build uses 32 KiB database pages and supports up to 8000 vector,
-16000 halfvec, and 256000 bit dimensions in HNSW indexes.
+16000 halfvec, and 256000 bit dimensions in HNSW and IVFFlat indexes.
 
 %prep
 %setup -q -n postgresql-%{postgres_version} -a 1
@@ -47,6 +53,8 @@ This build uses 32 KiB database pages and supports up to 8000 vector,
 pushd pgvector-%{vector_version}
 %patch -P 4 -p1 -F 0
 %patch -P 6 -p1 -F 0
+%patch -P 7 -p1 -F 0
+%patch -P 8 -p1 -F 0
 popd
 %patch -P 5 -p1 -F 0
 
@@ -76,6 +84,13 @@ cp pgvector-%{vector_version}/LICENSE pgvector-LICENSE
 
 %check
 prefix="%{buildroot}%{pg_prefix}"
+previous=$(rpm -q smaugbox19)
+echo "Upgrade baseline: $previous"
+legacy=
+case "$previous" in
+    smaugbox19-19.0-1.pgdg3.vector1.0.0.pgdg1.3.4.*) legacy=--legacy ;;
+esac
+python3 -B %{SOURCE6} "%{pg_prefix}/bin" "$prefix/bin" $legacy
 make -C src/test/regress all
 bash %{SOURCE5} "$prefix" "$PWD/pgvector-%{vector_version}"
 python3 %{SOURCE2} "$prefix/bin"
@@ -101,6 +116,9 @@ python3 %{SOURCE2} "$prefix/bin"
 %attr(0700,postgres,postgres) %dir %{_sharedstatedir}/pgsql/smaugbox19
 
 %changelog
+* Sat Dec 26 2026 SmaugBox maintainers - 19.0-1.pgdg3.vector1.0.0.pgdg1.3.5
+- Add separate 32 KiB IVFFlat patches and check previous RPM indexes in place.
+
 * Sat Dec 26 2026 SmaugBox maintainers - 19.0-1.pgdg3.vector1.0.0.pgdg1.3.4
 - Gate builds on the pgvector SQL and TAP suites for 32 KiB PostgreSQL.
 

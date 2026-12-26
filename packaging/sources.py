@@ -173,8 +173,11 @@ def source_rpm(lock, scratch, outdir):
         PACKAGING / "hnsw-32k.patch",
         PACKAGING / "postgresql-19-regress-32k.patch",
         PACKAGING / "pgvector-32k-tests.patch",
+        PACKAGING / "ivfflat-32k.patch",
+        PACKAGING / "ivfflat-32k-tests.patch",
         PACKAGING / "smaugbox19.service",
         ROOT / "tests" / "regress.sh",
+        ROOT / "tests" / "upgrade.py",
         ROOT / "tests" / "validate.py",
     ):
         shutil.copyfile(source, source_dir / source.name)
