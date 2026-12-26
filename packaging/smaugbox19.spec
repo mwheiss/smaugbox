@@ -6,7 +6,7 @@
 
 Name:           smaugbox19
 Version:        %{postgres_version}
-Release:        %{postgres_release}.pgdg%{postgres_el_minor}.vector%{vector_version}.pgdg%{vector_release}.%{vector_el_minor}.3%{?dist}
+Release:        %{postgres_release}.pgdg%{postgres_el_minor}.vector%{vector_version}.pgdg%{vector_release}.%{vector_el_minor}.4%{?dist}
 Summary:        PostgreSQL 19 with 32 KiB pages and pgvector
 License:        PostgreSQL
 URL:            https://github.com/mwheiss/smaugbox
@@ -16,15 +16,18 @@ Source1:        v%{vector_version}.tar.gz
 Source2:        validate.py
 Source3:        smaugbox19.service
 Source4:        postgresql-19-sysusers.conf
+Source5:        regress.sh
 Patch0:         postgresql-19-rpm-pgsql.patch
 Patch1:         postgresql-19-conf.patch
 Patch2:         postgresql-19-var-run-socket.patch
 Patch3:         postgresql-19-perl-rpath.patch
 Patch4:         hnsw-32k.patch
 Patch5:         postgresql-19-regress-32k.patch
+Patch6:         pgvector-32k-tests.patch
 
 BuildRequires:  gcc, make, bison, flex, perl, patch, python3
 BuildRequires:  diffutils, gzip
+BuildRequires:  perl-IPC-Run, perl-Test-Harness, perl-Test-Simple, perl-Time-HiRes
 BuildRequires:  pkgconfig, readline-devel, zlib-devel
 BuildRequires:  libicu-devel, lz4-devel, libzstd-devel, openssl-devel
 BuildRequires:  libcurl-devel, liburing-devel, systemd-devel, systemd-rpm-macros
@@ -43,6 +46,7 @@ This build uses 32 KiB database pages and supports up to 8000 vector,
 %patch -P 3 -p0
 pushd pgvector-%{vector_version}
 %patch -P 4 -p1 -F 0
+%patch -P 6 -p1 -F 0
 popd
 %patch -P 5 -p1 -F 0
 
@@ -71,32 +75,9 @@ install -d -m0700 %{buildroot}%{_sharedstatedir}/pgsql/smaugbox19
 cp pgvector-%{vector_version}/LICENSE pgvector-LICENSE
 
 %check
-export LC_ALL=C.UTF-8
 prefix="%{buildroot}%{pg_prefix}"
-export LD_LIBRARY_PATH="$prefix/lib"
-export PATH="$prefix/bin:$PATH"
-
-# Run the upstream schedule against the staged binaries. regress.so is a
-# test module in the build tree and is never installed in the server RPM.
 make -C src/test/regress all
-regress="$PWD/src/test/regress"
-printf 'logging_collector = off\n' > core-test.conf
-if ! "$prefix/lib/pgxs/src/test/regress/pg_regress" \
-    --bindir="$prefix/bin" --dlpath="$regress" \
-    --inputdir="$regress" --expecteddir="$regress" --outputdir="$PWD/core-results" \
-    --temp-instance="$PWD/core-cluster" --temp-config="$PWD/core-test.conf" \
-    --no-locale --encoding=UTF8 --max-connections=8 --max-concurrent-tests=20 \
-    --schedule="$regress/parallel_schedule" > core-test.log 2>&1; then
-    cat core-test.log
-    for log in core-results/regression.diffs core-results/log/initdb.log; do
-        if test -s "$log"; then cat "$log"; fi
-    done
-    exit 1
-fi
-cat core-test.log
-# An upstream update may add cases. Catch a truncated or missing schedule.
-test "$(grep -c '^ok ' core-test.log)" -ge 243
-
+bash %{SOURCE5} "$prefix" "$PWD/pgvector-%{vector_version}"
 python3 %{SOURCE2} "$prefix/bin"
 
 %pre
@@ -120,6 +101,9 @@ python3 %{SOURCE2} "$prefix/bin"
 %attr(0700,postgres,postgres) %dir %{_sharedstatedir}/pgsql/smaugbox19
 
 %changelog
+* Sat Dec 26 2026 SmaugBox maintainers - 19.0-1.pgdg3.vector1.0.0.pgdg1.3.4
+- Gate builds on the pgvector SQL and TAP suites for 32 KiB PostgreSQL.
+
 * Sat Dec 26 2026 SmaugBox maintainers - 19.0-1.pgdg3.vector1.0.0.pgdg1.3.3
 - Validate the staged PostgreSQL binaries against the 32 KiB regression profile.
 

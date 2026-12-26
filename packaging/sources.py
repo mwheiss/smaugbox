@@ -172,7 +172,9 @@ def source_rpm(lock, scratch, outdir):
         scratch / "vector" / f"v{versions['vector_version']}.tar.gz",
         PACKAGING / "hnsw-32k.patch",
         PACKAGING / "postgresql-19-regress-32k.patch",
+        PACKAGING / "pgvector-32k-tests.patch",
         PACKAGING / "smaugbox19.service",
+        ROOT / "tests" / "regress.sh",
         ROOT / "tests" / "validate.py",
     ):
         shutil.copyfile(source, source_dir / source.name)
