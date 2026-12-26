@@ -3,8 +3,10 @@
 
 import argparse
 import json
+import math
 import os
 import select
+import struct
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -170,18 +172,66 @@ def check_limits(cluster, fp32, fp16, binary):
     """)
 
 
-def check_lifecycle(cluster):
+def load_embeddings(path):
+    rows = json.loads(path.read_text())
+    require(isinstance(rows, list) and len(rows) >= 2, "Supply at least two embeddings")
+    for row in rows:
+        require(isinstance(row, list) and len(row) == 4096, "Expected 4096 coordinates")
+        require(all(type(x) in (float, int) and math.isfinite(x) and abs(x) <= 3.40282346e38
+                    for x in row), "Expected finite FP32 coordinates")
+    return rows
+
+
+def insert_embeddings(cluster, rows, first_id):
+    # Keep local fixture data out of command lines and the repository.
+    data = "".join(f"{i}\t{json.dumps(row)}\n" for i, row in enumerate(rows, first_id))
+    cluster.query("COPY nemotron (id, embedding) FROM STDIN;\n" + data + "\\.\n")
+
+
+def verify_embeddings(cluster, rows, indexed=True):
+    if not rows:
+        return
+    stored = cluster.query("""
+        SELECT encode(vector_send(embedding), 'hex') FROM nemotron
+        WHERE id >= 4000 ORDER BY id;
+    """).splitlines()
+    require(len(stored) == len(rows), "Missing Nemotron embeddings")
+    for encoded, row in zip(stored, rows):
+        require(bytes.fromhex(encoded) == struct.pack("!hh4096f", 4096, 0, *row),
+                "Nemotron FP32 values changed")
+    if indexed:
+        query = """
+            SELECT id FROM nemotron
+            ORDER BY embedding <-> (SELECT embedding FROM nemotron WHERE id = 4000)
+            LIMIT 10;
+        """
+        plan = cluster.query("SET enable_seqscan = off; EXPLAIN " + query)
+        require("Index Scan using hnsw_nemotron" in plan, "Missing Nemotron HNSW scan")
+        actual = cluster.query("SET enable_seqscan = off; SET hnsw.ef_search = 1000;" + query)
+        exact = cluster.query("SET enable_indexscan = off; SET enable_bitmapscan = off;" + query)
+        require(actual.splitlines()[0] == "4000" and actual == exact,
+                "Nemotron top 10 differed from exact search")
+    print(f"Verified {len(rows)} supplied 4096D Nemotron embeddings.", flush=True)
+
+
+def check_lifecycle(cluster, embeddings):
     for case in CASES:
         table, kind, dims, opclass, _, rows, m = case
         cluster.query(f"CREATE TABLE {table} (id integer PRIMARY KEY, embedding {kind}({dims}));")
         if table != "fp16":
             insert(cluster, case, 1, rows)
+        if table == "nemotron" and embeddings:
+            middle = len(embeddings) // 2
+            insert_embeddings(cluster, embeddings[:middle], 4000)
         cluster.query(
             f"CREATE INDEX hnsw_{table} ON {table} USING hnsw (embedding {opclass}) "
             f"WITH (m = {m}, ef_construction = {2 * m});"
         )
         if table == "fp16":
             insert(cluster, case, 1, rows)
+        if table == "nemotron" and embeddings:
+            insert_embeddings(cluster, embeddings[middle:], 4000 + middle)
+            verify_embeddings(cluster, embeddings)
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(lambda first: insert(cluster, case, first, first + 3),
@@ -208,6 +258,8 @@ def check_lifecycle(cluster):
             require(nearest(cluster, case, 100000) == [1], f"{table}: updated row lost after {phase}")
             require(nearest(cluster, case, 2004) == [2004], f"{table}: new row lost after {phase}")
             require(2 not in nearest(cluster, case, 2, limit=10), f"{table}: deleted row returned")
+            if table == "nemotron":
+                verify_embeddings(cluster, embeddings)
         print(f"{kind}({dims}): build, concurrent inserts, recall@10 {hits}/{total}, "
               "update, delete, vacuum, reuse and reindex passed", flush=True)
 
@@ -248,12 +300,13 @@ def check_recovery(cluster):
     print("Immediate shutdown and WAL replay preserved all committed rows and indexes.", flush=True)
 
 
-def check_backup(cluster, home, stock_bin):
+def check_backup(cluster, home, stock_bin, embeddings):
     with Cluster(cluster.bin, home / "physical") as restored:
         cluster.run("pg_basebackup", *cluster.connection, "-D", str(restored.data),
                     "--wal-method=stream", "--checkpoint=fast")
         restored.run("pg_verifybackup", str(restored.data))
         restored.start()
+        verify_embeddings(restored, embeddings)
         for case in CASES:
             require(fingerprint(cluster, case) == fingerprint(restored, case), f"{case[0]}: backup changed data")
             require(nearest(restored, case, 3001) == [3001], f"{case[0]}: restored index failed")
@@ -275,6 +328,7 @@ def check_backup(cluster, home, stock_bin):
         stock.run("pg_restore", *stock.connection, "--exit-on-error", "-L", str(manifest),
                   "-d", "postgres", str(dump))
         check_limits(stock, 2000, 4000, 64000)
+        verify_embeddings(stock, embeddings, indexed=False)
         for case in CASES:
             require(fingerprint(cluster, case) == fingerprint(stock, case), f"{case[0]}: logical restore changed data")
             require(nearest(cluster, case, 3001, exact=True, limit=10) ==
@@ -286,7 +340,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bin", type=Path, help="directory containing the 32 KiB PostgreSQL executables")
     parser.add_argument("--stock-bin", type=Path, help="test logical restore to an 8 KiB PostgreSQL with pgvector")
+    parser.add_argument("--nemotron-json", type=Path, help="local JSON array of 4096D embeddings from synthetic text")
     args = parser.parse_args()
+    embeddings = load_embeddings(args.nemotron_json) if args.nemotron_json else []
     with tempfile.TemporaryDirectory(prefix="smaugbox-test-", dir="/tmp") as directory:
         home = Path(directory)
         with Cluster(args.bin.resolve(), home / "primary") as cluster:
@@ -298,9 +354,10 @@ def main():
             print("pgvector " + cluster.query("SELECT extversion FROM pg_extension WHERE extname = 'vector';"), flush=True)
             check_limits(cluster, 8000, 16000, 256000)
             print("Maximum dimension rejection and unchanged IVFFlat limit passed.", flush=True)
-            check_lifecycle(cluster)
+            check_lifecycle(cluster, embeddings)
             check_recovery(cluster)
-            check_backup(cluster, home, args.stock_bin.resolve() if args.stock_bin else None)
+            verify_embeddings(cluster, embeddings)
+            check_backup(cluster, home, args.stock_bin.resolve() if args.stock_bin else None, embeddings)
 
 
 if __name__ == "__main__":

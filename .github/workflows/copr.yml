@@ -33,17 +33,22 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: main
+          fetch-depth: 0
       - name: Check for updated PGDG source RPMs
         if: github.event_name != 'push'
         run: |
           sudo apt-get -qq update
           sudo apt-get -qq install rpm
           python3 packaging/sources.py refresh
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if ! git diff --quiet -- packaging/sources.json; then
-            git config user.name 'github-actions[bot]'
-            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git add packaging/sources.json
             git commit -m 'Update signed PGDG source RPM pins'
+            git push origin HEAD:main
+          elif [[ -z "$(git log -1 --since='45 days ago' --format=%H)" ]]; then
+            # Keep the public schedule active, without building identical sources.
+            git commit --allow-empty -m 'Confirm PGDG source RPM pins are current'
             git push origin HEAD:main
           fi
       - name: Submit and verify the COPR build
@@ -55,4 +60,5 @@ jobs:
           if [[ "$REBUILD" == true ]]; then
             args+=(--force)
           fi
-          python3 packaging/copr.py "$(git rev-parse HEAD)" "${args[@]}"
+          build_commit=$(git log -1 --format=%H -- packaging .copr tests)
+          python3 packaging/copr.py "$build_commit" "${args[@]}"

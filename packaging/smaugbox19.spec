@@ -6,7 +6,7 @@
 
 Name:           smaugbox19
 Version:        %{postgres_version}
-Release:        1.pgdg%{postgres_release}.vector%{vector_version}.pgdg%{vector_release}%{?dist}
+Release:        %{postgres_release}.pgdg%{postgres_el_minor}.vector%{vector_version}.pgdg%{vector_release}.%{vector_el_minor}.2%{?dist}
 Summary:        PostgreSQL 19 with 32 KiB pages and pgvector
 License:        PostgreSQL
 URL:            https://github.com/mwheiss/smaugbox
@@ -57,8 +57,11 @@ pg_config="%{buildroot}%{pg_prefix}/bin/pg_config"
 test "$("$pg_config" --pkglibdir)" = "%{buildroot}%{pg_prefix}/lib"
 test "$("$pg_config" --sharedir)" = "%{buildroot}%{pg_prefix}/share"
 grep -qx '#define BLCKSZ 32768' "$("$pg_config" --includedir-server)/pg_config.h"
-%make_build -C pgvector-%{vector_version} PG_CONFIG="$pg_config"
-make -C pgvector-%{vector_version} PG_CONFIG="$pg_config" install
+# PGXS sees the staged libdir. Keep it out of the extension's RUNPATH
+# and map staged header names back to the installed paths in debuginfo.
+%make_build -C pgvector-%{vector_version} PG_CONFIG="$pg_config" \
+    enable_rpath=no COPT="-ffile-prefix-map=%{buildroot}="
+make -C pgvector-%{vector_version} PG_CONFIG="$pg_config" enable_rpath=no install
 install -Dm0644 %{SOURCE3} %{buildroot}%{_unitdir}/smaugbox19.service
 install -Dm0644 %{SOURCE4} %{buildroot}%{_sysusersdir}/smaugbox19.conf
 install -d -m0700 %{buildroot}%{_sharedstatedir}/pgsql/smaugbox19
@@ -69,7 +72,7 @@ export LD_LIBRARY_PATH="%{buildroot}%{pg_prefix}/lib"
 python3 %{SOURCE2} "%{buildroot}%{pg_prefix}/bin"
 
 %pre
-%sysusers_create_compat %{SOURCE4}
+%sysusers_create_package %{name} %{SOURCE4}
 
 %post
 %systemd_post smaugbox19.service
@@ -87,3 +90,7 @@ python3 %{SOURCE2} "%{buildroot}%{pg_prefix}/bin"
 %{_unitdir}/smaugbox19.service
 %{_sysusersdir}/smaugbox19.conf
 %attr(0700,postgres,postgres) %dir %{_sharedstatedir}/pgsql/smaugbox19
+
+%changelog
+* Sat Dec 26 2026 SmaugBox maintainers - 19.0-1.pgdg3.vector1.0.0.pgdg1.3.2
+- Build the matched server and extension with 32 KiB data pages.

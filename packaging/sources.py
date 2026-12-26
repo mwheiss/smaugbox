@@ -16,12 +16,12 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGING = ROOT / "packaging"
 LOCK = PACKAGING / "sources.json"
-INDEX = "https://dnf-srpms.postgresql.org/srpms/19/redhat/rhel-10.3-x86_64/"
+INDEX = "https://dnf-srpms.postgresql.org/srpms/19/redhat/rhel-10-x86_64/"
 KEY_URL = "https://download.postgresql.org/pub/repos/yum/keys/PGDG-RPM-GPG-KEY-RHEL"
 KEY_FINGERPRINT = "D4BF08AE67A0B4C7A1DBCCD240BCA2B408B40D20"
 PACKAGES = {
-    "postgresql19": re.compile(r"postgresql19-(19\.\d+)-(\d+)PGDG\.rhel10\.3\.src\.rpm"),
-    "pgvector_19": re.compile(r"pgvector_19-(\d+\.\d+\.\d+)-(\d+)PGDG\.rhel10\.3\.src\.rpm"),
+    "postgresql19": re.compile(r"postgresql19-(19\.\d+)-(\d+)PGDG\.rhel10\.(\d+)\.src\.rpm"),
+    "pgvector_19": re.compile(r"pgvector_19-(\d+\.\d+\.\d+)-(\d+)PGDG\.rhel10\.(\d+)\.src\.rpm"),
 }
 PGDG_PATCHES = (
     "postgresql-19-rpm-pgsql.patch",
@@ -51,8 +51,8 @@ def version(package, filename):
 
 
 def order(package, filename):
-    release_version, release = version(package, filename)
-    return tuple(map(int, release_version.split("."))), int(release)
+    release_version, release, el_minor = version(package, filename)
+    return tuple(map(int, release_version.split("."))), int(release), int(el_minor)
 
 
 def download(url, path):
@@ -101,6 +101,12 @@ def verified_source(package, filename, scratch, rpmdb, sha256=None):
     )
     if "signatures OK" not in result:
         raise ValueError(f"Missing PGDG signature for {filename}")
+    signed_name = subprocess.check_output(
+        ["rpm", "--dbpath", str(rpmdb), "-qp", "--qf",
+         "%{NAME}-%{VERSION}-%{RELEASE}.src.rpm", str(path)], text=True,
+    )
+    if signed_name != filename:
+        raise ValueError(f"Signed RPM identity differs from {filename}")
     print(f"Verified PGDG signature and SHA-256 {digest} for {filename}", flush=True)
     return path, digest
 
@@ -149,9 +155,10 @@ def source_rpm(lock, scratch, outdir):
         path, _ = verified_source(package, info["filename"], scratch, rpmdb, info["sha256"])
         extracted = scratch / label
         extract_rpm(path, extracted)
-        release_version, release = version(package, path.name)
+        release_version, release, el_minor = version(package, path.name)
         versions[f"{label}_version"] = release_version
         versions[f"{label}_release"] = release
+        versions[f"{label}_el_minor"] = el_minor
         patches = {patch.name for patch in extracted.glob("*.patch")}
         expected = set(PGDG_PATCHES) if label == "postgres" else set()
         if patches != expected:

@@ -13,7 +13,7 @@ uses the upstream limits.
 
 One `smaugbox19` RPM bundles the server, client tools, and extension, so they
 are installed and updated together. The build reuses the PostgreSQL tarball and
-patches and the pgvector tarball from the original PGDG RHEL 10.3 source RPMs.
+patches and the pgvector tarball from the original PGDG RHEL 10 source RPMs.
 The package has its own RPM name, prefix, service, and data directory. It uses
 a focused spec for the bundled build and compiles pgvector with the staged
 PostgreSQL installation's `pg_config` and headers.
@@ -38,14 +38,17 @@ exact Git commit to the RHEL 10 x86_64 COPR target. Changes to the packaging and
 test files also trigger a build. A maintainer can rerun a build from GitHub
 Actions when needed. The workflow uses a project build hook stored in the
 `SMAUGBOX_COPR_WEBHOOK` Actions secret.
+After 45 days of inactivity, a successful source check records an empty commit
+to keep the public schedule active. COPR rebuilds only when build inputs change
+or a maintainer requests a rebuild.
 
 ## Install and recover
 
 The package binaries live in `/usr/lib64/smaugbox/pgsql-19/bin`.
 The optional `smaugbox19.service` expects a fresh cluster at
 `/var/lib/pgsql/smaugbox19/data` and uses port 5433 and the Unix socket directory
-`/run/smaugbox19`. Initialize it explicitly under the `postgres` account before
-starting the service.
+`/run/smaugbox19`. Initialize it explicitly under the `postgres` account with
+`initdb --auth-local=peer --auth-host=scram-sha-256` before starting the service.
 
 Use the SmaugBox binaries for physical backup and recovery. For a logical
 restore to 8 KiB PostgreSQL 19, install compatible pgvector, omit the custom
@@ -57,4 +60,8 @@ python3 tests/validate.py /path/to/smaugbox/bin --stock-bin /path/to/stock-pg19/
 ```
 
 Run the test as an unprivileged user. It creates private temporary clusters
-and uses Unix sockets with TCP disabled.
+and uses Unix sockets with TCP disabled. For a local test with actual model
+output, pass `--nemotron-json /path/to/embeddings.json`. Supply an array of
+at least two distinct 4096D embeddings from synthetic text. The test verifies
+FP32 bytes and compares indexed and exact neighbors through recovery.
+Keep this input outside the checkout.
