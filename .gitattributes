@@ -1,3 +1,6 @@
 # pg_regress compares psql's padded column headings byte for byte.
 packaging/postgresql-19-regress-32k.patch whitespace=-blank-at-eol,-space-before-tab
 packaging/pgvector-32k-tests.patch whitespace=-blank-at-eol,-space-before-tab
+packaging/ivfflat-32k-tests.patch whitespace=-blank-at-eol,-space-before-tab
+# Preserve upstream C indentation and blank context lines in unified diffs.
+packaging/ivfflat-32k.patch whitespace=-blank-at-eol,-space-before-tab

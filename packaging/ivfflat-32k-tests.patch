@@ -1,0 +1,181 @@
+SmaugBox IVFFlat dimension boundaries on 32 KiB PostgreSQL 19
+
+Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
+
+Portions Copyright (c) 1994, The Regents of the University of California
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose, without fee, and without a written agreement
+is hereby granted, provided that the above copyright notice and this
+paragraph and the following two paragraphs appear in all copies.
+
+IN NO EVENT SHALL THE UNIVERSITY OF CALIFORNIA BE LIABLE TO ANY PARTY FOR
+DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, INCLUDING
+LOST PROFITS, ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS
+DOCUMENTATION, EVEN IF THE UNIVERSITY OF CALIFORNIA HAS BEEN ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+THE UNIVERSITY OF CALIFORNIA SPECIFICALLY DISCLAIMS ANY WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
+ON AN "AS IS" BASIS, AND THE UNIVERSITY OF CALIFORNIA HAS NO OBLIGATIONS TO
+PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
+
+diff --git a/test/expected/ivfflat_bit.out b/test/expected/ivfflat_bit.out
+--- a/test/expected/ivfflat_bit.out
++++ b/test/expected/ivfflat_bit.out
+@@ -28,8 +28,8 @@
+ NOTICE:  ivfflat index created with little data
+ DETAIL:  This will cause low recall.
+ HINT:  Drop the index until the table has more data.
+-CREATE INDEX ON t USING ivfflat ((val::bit(64001)) bit_hamming_ops) WITH (lists = 1);
+-ERROR:  bit column cannot have more than 64000 dimensions for ivfflat index
++CREATE INDEX ON t USING ivfflat ((val::bit(256001)) bit_hamming_ops) WITH (lists = 1);
++ERROR:  bit column cannot have more than 256000 dimensions for ivfflat index
+ CREATE INDEX ON t USING ivfflat ((val::bit(2)) bit_hamming_ops) WITH (lists = 5);
+ NOTICE:  ivfflat index created with little data
+ DETAIL:  This will cause low recall.
+@@ -44,7 +44,19 @@
+ DROP TABLE t;
+ CREATE TABLE t (val bit(64001));
+ CREATE INDEX ON t USING ivfflat (val bit_hamming_ops);
+-ERROR:  bit column cannot have more than 64000 dimensions for ivfflat index
++NOTICE:  ivfflat index created with little data
++DETAIL:  This will cause low recall.
++HINT:  Drop the index until the table has more data.
++DROP TABLE t;
++CREATE TABLE t (val bit(256000));
++CREATE INDEX ON t USING ivfflat (val bit_hamming_ops);
++NOTICE:  ivfflat index created with little data
++DETAIL:  This will cause low recall.
++HINT:  Drop the index until the table has more data.
++DROP TABLE t;
++CREATE TABLE t (val bit(256001));
++CREATE INDEX ON t USING ivfflat (val bit_hamming_ops);
++ERROR:  bit column cannot have more than 256000 dimensions for ivfflat index
+ DROP TABLE t;
+ -- memory
+ SET maintenance_work_mem = '1MB';
+diff --git a/test/expected/ivfflat_halfvec.out b/test/expected/ivfflat_halfvec.out
+--- a/test/expected/ivfflat_halfvec.out
++++ b/test/expected/ivfflat_halfvec.out
+@@ -91,9 +91,20 @@
+ DROP TABLE t;
+ CREATE TABLE t (val halfvec(4001));
+ CREATE INDEX ON t USING ivfflat (val halfvec_l2_ops);
+-ERROR:  halfvec column cannot have more than 4000 dimensions for ivfflat index
+-HINT:  Use binary quantization if possible.
++NOTICE:  ivfflat index created with little data
++DETAIL:  This will cause low recall.
++HINT:  Drop the index until the table has more data.
+ DROP TABLE t;
++CREATE TABLE t (val halfvec(16000));
++CREATE INDEX ON t USING ivfflat (val halfvec_l2_ops);
++NOTICE:  ivfflat index created with little data
++DETAIL:  This will cause low recall.
++HINT:  Drop the index until the table has more data.
++DROP TABLE t;
++CREATE TABLE t (val halfvec(16001));
++ERROR:  dimensions for type halfvec cannot exceed 16000
++LINE 1: CREATE TABLE t (val halfvec(16001));
++                            ^
+ -- memory
+ SET maintenance_work_mem = '1MB';
+ CREATE TABLE t (val halfvec(4000));
+diff --git a/test/expected/ivfflat_vector.out b/test/expected/ivfflat_vector.out
+--- a/test/expected/ivfflat_vector.out
++++ b/test/expected/ivfflat_vector.out
+@@ -194,13 +194,26 @@
+ DROP TABLE t;
+ CREATE TABLE t (val vector(2001));
+ CREATE INDEX ON t USING ivfflat (val vector_l2_ops);
+-ERROR:  vector column cannot have more than 2000 dimensions for ivfflat index
++NOTICE:  ivfflat index created with little data
++DETAIL:  This will cause low recall.
++HINT:  Drop the index until the table has more data.
++DROP TABLE t;
++CREATE TABLE t (val vector(4001));
++CREATE INDEX ON t USING ivfflat (val vector_l2_ops);
++NOTICE:  ivfflat index created with little data
++DETAIL:  This will cause low recall.
++HINT:  Drop the index until the table has more data.
++DROP TABLE t;
++CREATE TABLE t (val vector(8000));
++CREATE INDEX ON t USING ivfflat (val vector_l2_ops);
++NOTICE:  ivfflat index created with little data
++DETAIL:  This will cause low recall.
++HINT:  Drop the index until the table has more data.
++DROP TABLE t;
++CREATE TABLE t (val vector(8001));
++CREATE INDEX ON t USING ivfflat (val vector_l2_ops);
++ERROR:  vector column cannot have more than 8000 dimensions for ivfflat index
+ HINT:  Use halfvec or binary quantization.
+-DROP TABLE t;
+-CREATE TABLE t (val vector(4001));
+-CREATE INDEX ON t USING ivfflat (val vector_l2_ops);
+-ERROR:  vector column cannot have more than 2000 dimensions for ivfflat index
+-HINT:  Use binary quantization if possible.
+ DROP TABLE t;
+ -- memory
+ SET maintenance_work_mem = '1MB';
+diff --git a/test/sql/ivfflat_bit.sql b/test/sql/ivfflat_bit.sql
+--- a/test/sql/ivfflat_bit.sql
++++ b/test/sql/ivfflat_bit.sql
+@@ -18,7 +18,7 @@
+ CREATE TABLE t (val varbit(3));
+ CREATE INDEX ON t USING ivfflat (val bit_hamming_ops) WITH (lists = 1);
+ CREATE INDEX ON t USING ivfflat ((val::bit(3)) bit_hamming_ops) WITH (lists = 1);
+-CREATE INDEX ON t USING ivfflat ((val::bit(64001)) bit_hamming_ops) WITH (lists = 1);
++CREATE INDEX ON t USING ivfflat ((val::bit(256001)) bit_hamming_ops) WITH (lists = 1);
+ CREATE INDEX ON t USING ivfflat ((val::bit(2)) bit_hamming_ops) WITH (lists = 5);
+ DROP TABLE t;
+ 
+@@ -29,6 +29,14 @@
+ DROP TABLE t;
+ 
+ CREATE TABLE t (val bit(64001));
++CREATE INDEX ON t USING ivfflat (val bit_hamming_ops);
++DROP TABLE t;
++
++CREATE TABLE t (val bit(256000));
++CREATE INDEX ON t USING ivfflat (val bit_hamming_ops);
++DROP TABLE t;
++
++CREATE TABLE t (val bit(256001));
+ CREATE INDEX ON t USING ivfflat (val bit_hamming_ops);
+ DROP TABLE t;
+ 
+diff --git a/test/sql/ivfflat_halfvec.sql b/test/sql/ivfflat_halfvec.sql
+--- a/test/sql/ivfflat_halfvec.sql
++++ b/test/sql/ivfflat_halfvec.sql
+@@ -54,6 +54,12 @@
+ CREATE INDEX ON t USING ivfflat (val halfvec_l2_ops);
+ DROP TABLE t;
+ 
++CREATE TABLE t (val halfvec(16000));
++CREATE INDEX ON t USING ivfflat (val halfvec_l2_ops);
++DROP TABLE t;
++
++CREATE TABLE t (val halfvec(16001));
++
+ -- memory
+ 
+ SET maintenance_work_mem = '1MB';
+diff --git a/test/sql/ivfflat_vector.sql b/test/sql/ivfflat_vector.sql
+--- a/test/sql/ivfflat_vector.sql
++++ b/test/sql/ivfflat_vector.sql
+@@ -112,6 +112,14 @@
+ CREATE INDEX ON t USING ivfflat (val vector_l2_ops);
+ DROP TABLE t;
+ 
++CREATE TABLE t (val vector(8000));
++CREATE INDEX ON t USING ivfflat (val vector_l2_ops);
++DROP TABLE t;
++
++CREATE TABLE t (val vector(8001));
++CREATE INDEX ON t USING ivfflat (val vector_l2_ops);
++DROP TABLE t;
++
+ -- memory
+ 
+ SET maintenance_work_mem = '1MB';
