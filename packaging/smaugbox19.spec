@@ -6,7 +6,7 @@
 
 Name:           smaugbox19
 Version:        %{postgres_version}
-Release:        %{postgres_release}.pgdg%{postgres_el_minor}.vector%{vector_version}.pgdg%{vector_release}.%{vector_el_minor}.5%{?dist}
+Release:        %{postgres_release}.pgdg%{postgres_el_minor}.vector%{vector_version}.pgdg%{vector_release}.%{vector_el_minor}.6%{?dist}
 Summary:        PostgreSQL 19 with 32 KiB pages and pgvector
 License:        PostgreSQL
 URL:            https://github.com/mwheiss/smaugbox
@@ -116,6 +116,9 @@ python3 %{SOURCE2} "$prefix/bin"
 %attr(0700,postgres,postgres) %dir %{_sharedstatedir}/pgsql/smaugbox19
 
 %changelog
+* Sat Dec 26 2026 SmaugBox maintainers - 19.0-1.pgdg3.vector1.0.0.pgdg1.3.6
+- Require exact ranked distances when probing all IVFFlat lists.
+
 * Sat Dec 26 2026 SmaugBox maintainers - 19.0-1.pgdg3.vector1.0.0.pgdg1.3.5
 - Add separate 32 KiB IVFFlat patches and check previous RPM indexes in place.
 

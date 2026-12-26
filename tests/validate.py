@@ -104,18 +104,24 @@ def scan_settings(cluster, probes=4):
     return f"SET enable_seqscan = off; SET {option};"
 
 
-def nearest(cluster, case, seed, *, exact=False, limit=1, probes=4):
+def ranked(cluster, case, seed, *, exact=False, limit=1, probes=4):
     table, kind, dims, _, operator, *_ = case
     settings = (
         "SET enable_indexscan = off; SET enable_bitmapscan = off;"
         if exact else scan_settings(cluster, probes)
     )
-    query = f"SELECT id FROM {table} ORDER BY embedding {operator} {value(kind, dims, seed)} LIMIT {limit};"
+    distance = f"embedding {operator} {value(kind, dims, seed)}"
+    query = f"SELECT id, {distance} AS distance FROM {table} ORDER BY distance LIMIT {limit};"
     if not exact:
         plan = json.loads(cluster.query(f"{settings} EXPLAIN (FORMAT JSON) {query}"))
         require(plan[0]["Plan"]["Plans"][0].get("Index Name") == f"{cluster.method}_{table}",
                 f"Expected a {cluster.method} scan on {table}: {plan}")
-    return [int(row) for row in cluster.query(settings + query).splitlines()]
+    return [(int(row_id), float(distance)) for row_id, distance in
+            (row.split("|") for row in cluster.query(settings + query).splitlines())]
+
+
+def nearest(cluster, case, seed, **options):
+    return [row_id for row_id, _ in ranked(cluster, case, seed, **options)]
 
 
 def fingerprint(cluster, case):
@@ -254,8 +260,12 @@ def check_lifecycle(cluster, embeddings):
         hits = 0
         seeds = (1, rows // 2, rows, rows + 8)
         for seed in seeds:
-            expected = nearest(cluster, case, seed, exact=True, limit=10)
-            actual = nearest(cluster, case, seed, limit=10)
+            expected, distances = zip(*ranked(cluster, case, seed, exact=True, limit=10))
+            actual, indexed = zip(*ranked(cluster, case, seed, limit=10))
+            if ivf:
+                # All four lists are probed. Tied rows may swap IDs at rank ten.
+                require(len(set(actual)) == len(expected) == 10 and indexed == distances,
+                        f"{table}: indexed distances for {seed} differ from exact search")
             require(actual[0] == expected[0] == seed, f"{table}: self-match failed for {seed}")
             hits += len(set(expected) & set(actual))
         total = len(seeds) * 10
@@ -273,6 +283,9 @@ def check_lifecycle(cluster, embeddings):
             require(2 not in nearest(cluster, case, 2, limit=10), f"{table}: deleted row returned")
             if table == "nemotron":
                 verify_embeddings(cluster, embeddings)
+        if ivf:
+            print(f"IVFFlat {kind}({dims}): {total}/{total} exact ranked distances with all lists probed.",
+                  flush=True)
         print(f"{method} {kind}({dims}): build, concurrent inserts, recall@10 {hits}/{total}, "
               "update, delete, vacuum, reuse and reindex passed", flush=True)
 

@@ -60,7 +60,10 @@ All runs check page reuse after VACUUM and read the indexes after a restart.
 
 The [acceptance suite](validate.py) confirms a parallel build, checks
 one-probe lookup of a new row and probes all four lists for comparison
-with exact search. Measure production recall separately with representative data.
+with exact search. It requires the exact distance at every rank in addition
+to measuring neighbor ID overlap. Different IDs can have identical Hamming
+distances at the cutoff. Measure production recall separately with
+representative data.
 It sets `maintenance_work_mem` to 384 MiB for the four-list test builds.
 For larger workloads, budget separately for samples and clustering.
 For example, 10,000 4,096D FP32 samples alone take about 156 MiB.
