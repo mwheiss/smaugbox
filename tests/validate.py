@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 CASES = (
-    ("nemotron", "vector", 4096, "vector_l2_ops", "<->", 1024, 16),
+    ("embeddings", "vector", 4096, "vector_l2_ops", "<->", 1024, 16),
     ("fp32", "vector", 8000, "vector_l2_ops", "<->", 64, 64),
     ("fp16", "halfvec", 16000, "halfvec_l2_ops", "<->", 64, 64),
     ("bit_vectors", "bit", 256000, "bit_hamming_ops", "<~>", 64, 64),
@@ -191,14 +191,14 @@ def load_embeddings(path):
 def insert_embeddings(cluster, rows, first_id):
     # Keep local fixture data out of command lines and the repository.
     data = "".join(f"{i}\t{json.dumps(row)}\n" for i, row in enumerate(rows, first_id))
-    cluster.query("COPY nemotron (id, embedding) FROM STDIN;\n" + data + "\\.\n")
+    cluster.query("COPY embeddings (id, embedding) FROM STDIN;\n" + data + "\\.\n")
 
 
 def verify_embeddings(cluster, rows, indexed=True):
     if not rows:
         return
     stored = cluster.query("""
-        SELECT encode(vector_send(embedding), 'hex') FROM nemotron
+        SELECT encode(vector_send(embedding), 'hex') FROM embeddings
         WHERE id >= 4000 ORDER BY id;
     """).splitlines()
     require(len(stored) == len(rows), "Missing Nemotron embeddings")
@@ -207,17 +207,55 @@ def verify_embeddings(cluster, rows, indexed=True):
                 "Nemotron FP32 values changed")
     if indexed:
         query = """
-            SELECT id FROM nemotron
-            ORDER BY embedding <-> (SELECT embedding FROM nemotron WHERE id = 4000)
+            SELECT id FROM embeddings
+            ORDER BY embedding <-> (SELECT embedding FROM embeddings WHERE id = 4000)
             LIMIT 10;
         """
         plan = cluster.query("SET enable_seqscan = off; EXPLAIN " + query)
-        require(f"Index Scan using {cluster.method}_nemotron" in plan, "Missing Nemotron index scan")
+        require(f"Index Scan using {cluster.method}_embeddings" in plan, "Missing Nemotron index scan")
         actual = cluster.query(scan_settings(cluster) + query)
         exact = cluster.query("SET enable_indexscan = off; SET enable_bitmapscan = off;" + query)
         require(actual.splitlines()[0] == "4000" and actual == exact,
                 "Nemotron top 10 differed from exact search")
     print(f"Verified {len(rows)} supplied 4096D Nemotron embeddings.", flush=True)
+
+
+def check_storage(cluster, mode, *, empty=False):
+    """Check both the column policy and the physical location of every 4096D value."""
+    policy = cluster.query("""
+        SELECT attstorage FROM pg_attribute
+        WHERE attrelid = 'public.embeddings'::regclass
+          AND attname = 'embedding' AND NOT attisdropped AND atttypmod = 4096;
+    """)
+    require(policy == {"PLAIN": "p", "EXTERNAL": "e"}[mode],
+            f"Expected {mode} storage for vector(4096), got {policy!r}")
+    rows, toasted = map(int, cluster.query("""
+        SELECT count(*), count(pg_column_toast_chunk_id(embedding))
+        FROM public.embeddings;
+    """).split("|"))
+    if empty:
+        require(rows == 0, "Storage must be configured before the data load")
+    else:
+        require(rows > 0 and toasted == (rows if mode == "EXTERNAL" else 0),
+                f"{mode}: {toasted} of {rows} vectors stored out of line")
+    return rows
+
+
+def restore_8k(stock, dump, manifest, storage_sql):
+    """Restore a fresh test database. pg_dump preserves PLAIN in pre-data."""
+    require(stock.query("SHOW block_size;") == "8192", "Expected 8 KiB PostgreSQL")
+
+    def restore(section):
+        stock.run("pg_restore", *stock.connection, "--exit-on-error", "--section", section,
+                  "-L", str(manifest), "-d", "postgres", str(dump))
+
+    restore("pre-data")
+    check_storage(stock, "PLAIN", empty=True)
+    stock.query(storage_sql)
+    check_storage(stock, "EXTERNAL", empty=True)
+    restore("data")
+    restore("post-data")
+    return check_storage(stock, "EXTERNAL")
 
 
 def check_lifecycle(cluster, embeddings):
@@ -227,15 +265,18 @@ def check_lifecycle(cluster, embeddings):
     for case in CASES:
         table, kind, dims, opclass, _, rows, m = case
         cluster.query(f"CREATE TABLE {table} (id integer PRIMARY KEY, embedding {kind}({dims}));")
+        if table == "embeddings":
+            cluster.query("ALTER TABLE public.embeddings ALTER COLUMN embedding SET STORAGE PLAIN;")
+            check_storage(cluster, "PLAIN", empty=True)
         if table != "fp16":
             insert(cluster, case, 1, rows)
-        if table == "nemotron" and embeddings:
+        if table == "embeddings" and embeddings:
             middle = len(embeddings) // 2
             insert_embeddings(cluster, embeddings[:middle], 4000)
         options = "lists = 4" if ivf else f"m = {m}, ef_construction = {2 * m}"
-        parallel = ivf and table == "nemotron"
+        parallel = ivf and table == "embeddings"
         if parallel:
-            cluster.query("ALTER TABLE nemotron SET (parallel_workers = 2);")
+            cluster.query("ALTER TABLE embeddings SET (parallel_workers = 2);")
         cluster.query(
             memory + ("SET log_min_messages = debug1;" if parallel else "") +
             f"CREATE INDEX {method}_{table} ON {table} USING {method} (embedding {opclass}) "
@@ -244,11 +285,11 @@ def check_lifecycle(cluster, embeddings):
         if parallel:
             require("using 2 parallel workers" in cluster.log.read_text(),
                     "IVFFlat parallel build did not launch two workers")
-            cluster.query("ALTER TABLE nemotron RESET (parallel_workers);")
+            cluster.query("ALTER TABLE embeddings RESET (parallel_workers);")
             print("IVFFlat parallel build used two workers.", flush=True)
         if table == "fp16":
             insert(cluster, case, 1, rows)
-        if table == "nemotron" and embeddings:
+        if table == "embeddings" and embeddings:
             insert_embeddings(cluster, embeddings[middle:], 4000 + middle)
             verify_embeddings(cluster, embeddings)
 
@@ -281,7 +322,7 @@ def check_lifecycle(cluster, embeddings):
             require(nearest(cluster, case, 100000) == [1], f"{table}: updated row lost after {phase}")
             require(nearest(cluster, case, 2004) == [2004], f"{table}: new row lost after {phase}")
             require(2 not in nearest(cluster, case, 2, limit=10), f"{table}: deleted row returned")
-            if table == "nemotron":
+            if table == "embeddings":
                 verify_embeddings(cluster, embeddings)
         if ivf:
             print(f"IVFFlat {kind}({dims}): {total}/{total} exact ranked distances with all lists probed.",
@@ -327,11 +368,13 @@ def check_recovery(cluster):
 
 
 def check_backup(cluster, home, stock_bin, embeddings):
+    rows = check_storage(cluster, "PLAIN")
     with Cluster(cluster.bin, home / "physical", cluster.method) as restored:
         cluster.run("pg_basebackup", *cluster.connection, "-D", str(restored.data),
                     "--wal-method=stream", "--checkpoint=fast")
         restored.run("pg_verifybackup", str(restored.data))
         restored.start()
+        require(check_storage(restored, "PLAIN") == rows, "Physical restore changed the row count")
         verify_embeddings(restored, embeddings)
         for case in CASES:
             require(fingerprint(cluster, case) == fingerprint(restored, case), f"{case[0]}: backup changed data")
@@ -344,22 +387,30 @@ def check_backup(cluster, home, stock_bin, embeddings):
     cluster.run("pg_dump", *cluster.connection, "-Fc", "-f", str(dump), "postgres")
     manifest = home / "restore.list"
     contents = cluster.run("pg_restore", "--list", str(dump)).splitlines()
-    excluded = [line for line in contents if f" INDEX public {cluster.method}_" in line]
-    require(len(excluded) == len(CASES), "Unexpected number of vector indexes in dump")
+    names = {f"{cluster.method}_{case[0]}" for case in CASES}
+    excluded = [line for line in contents if any(f" INDEX public {name} " in line for name in names)]
+    require(len(excluded) == len(names), "Unexpected number of vector indexes in dump")
     manifest.write_text("\n".join(line for line in contents if line not in excluded) + "\n")
     with Cluster(stock_bin, home / "stock", cluster.method) as stock:
         stock.initialize()
         stock.start()
-        require(stock.query("SELECT current_setting('block_size');") == "8192", "Expected 8 KiB PostgreSQL")
-        stock.run("pg_restore", *stock.connection, "--exit-on-error", "-L", str(manifest),
-                  "-d", "postgres", str(dump))
+        restored_rows = restore_8k(
+            stock, dump, manifest,
+            "ALTER TABLE public.embeddings ALTER COLUMN embedding SET STORAGE EXTERNAL;",
+        )
+        require(restored_rows == rows, "Logical restore changed the row count")
+        require(stock.query("""
+            SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid
+            WHERE c.relnamespace = 'public'::regnamespace AND i.indisprimary AND i.indisvalid;
+        """) == str(len(CASES)), "Missing primary keys after post-data restore")
         check_limits(stock, 2000, 4000, 64000)
         verify_embeddings(stock, embeddings, indexed=False)
         for case in CASES:
             require(fingerprint(cluster, case) == fingerprint(stock, case), f"{case[0]}: logical restore changed data")
             require(nearest(cluster, case, 3001, exact=True, limit=10) ==
                     nearest(stock, case, 3001, exact=True, limit=10), f"{case[0]}: stock exact search differs")
-    print("8 KiB logical restore preserved binary vector values and exact search results.", flush=True)
+    print(f"{cluster.method} 32 KiB PLAIN -> 8 KiB EXTERNAL: {rows} vector(4096) rows verified. "
+          "Logical restore preserved binary values, primary keys and exact search results.", flush=True)
 
 
 def main():
