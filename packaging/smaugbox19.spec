@@ -6,7 +6,7 @@
 
 Name:           smaugbox19
 Version:        %{postgres_version}
-Release:        %{postgres_release}.pgdg%{postgres_el_minor}.vector%{vector_version}.pgdg%{vector_release}.%{vector_el_minor}.6%{?dist}
+Release:        %{postgres_release}.pgdg%{postgres_el_minor}.vector%{vector_version}.pgdg%{vector_release}.%{vector_el_minor}.7%{?dist}
 Summary:        PostgreSQL 19 with 32 KiB pages and pgvector
 License:        PostgreSQL
 URL:            https://github.com/mwheiss/smaugbox
@@ -18,6 +18,7 @@ Source3:        smaugbox19.service
 Source4:        postgresql-19-sysusers.conf
 Source5:        regress.sh
 Source6:        upgrade.py
+Source7:        build-stock.sh
 Patch0:         postgresql-19-rpm-pgsql.patch
 Patch1:         postgresql-19-conf.patch
 Patch2:         postgresql-19-var-run-socket.patch
@@ -32,7 +33,7 @@ Patch8:         ivfflat-32k-tests.patch
 BuildRequires:  smaugbox19 >= 19.0-1.pgdg3.vector1.0.0.pgdg1.3.4
 BuildRequires:  rpm
 BuildRequires:  gcc, make, bison, flex, perl, patch, python3
-BuildRequires:  diffutils, gzip
+BuildRequires:  diffutils, gzip, bzip2, tar
 BuildRequires:  perl-IPC-Run, perl-Test-Harness, perl-Test-Simple, perl-Time-HiRes
 BuildRequires:  pkgconfig, readline-devel, zlib-devel
 BuildRequires:  libicu-devel, lz4-devel, libzstd-devel, openssl-devel
@@ -93,7 +94,8 @@ esac
 python3 -B %{SOURCE6} "%{pg_prefix}/bin" "$prefix/bin" $legacy
 make -C src/test/regress all
 bash %{SOURCE5} "$prefix" "$PWD/pgvector-%{vector_version}"
-python3 %{SOURCE2} "$prefix/bin"
+bash %{SOURCE7} "%{SOURCE0}" "%{SOURCE1}" "$PWD/stock-check" "%{?_smp_build_ncpus}"
+python3 %{SOURCE2} "$prefix/bin" --stock-bin "$PWD/stock-check/pgsql/bin"
 
 %pre
 %sysusers_create_package %{name} %{SOURCE4}
@@ -116,6 +118,9 @@ python3 %{SOURCE2} "$prefix/bin"
 %attr(0700,postgres,postgres) %dir %{_sharedstatedir}/pgsql/smaugbox19
 
 %changelog
+* Sat Dec 26 2026 SmaugBox maintainers - 19.0-1.pgdg3.vector1.0.0.pgdg1.3.7
+- Gate both index methods on an inline 32 KiB to external 8 KiB logical restore.
+
 * Sat Dec 26 2026 SmaugBox maintainers - 19.0-1.pgdg3.vector1.0.0.pgdg1.3.6
 - Require exact ranked distances when probing all IVFFlat lists.
 

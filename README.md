@@ -41,8 +41,10 @@ The [pgvector acceptance suite](tests/validate.py) then exercises both index
 methods in separate clusters. It uses synthetic
 4,096-dimensional FP32 vectors and all three maximum dimensions, checks index
 plans and recall, performs concurrent inserts, vacuum and reindex, and verifies
-crash recovery and a physical restore. All suites must pass for COPR to
-publish the build.
+crash recovery and a physical restore. For both methods, COPR also requires a
+logical restore to [an 8 KiB PostgreSQL and pgvector build](tests/build-stock.sh)
+from fresh copies of the same upstream archives. These unpatched test
+binaries stay outside the RPM.
 
 [The GitHub workflow](.github/workflows/copr.yml) checks the PGDG feeds daily
 for compatible new source RPMs, commits new verified pins, and submits the
@@ -65,10 +67,25 @@ The optional `smaugbox19.service` expects a fresh cluster at
 Use compatible SmaugBox binaries for physical backup and recovery. Before
 downgrading to a build without wide IVFFlat support, drop the affected
 indexes while the current binaries are still installed. Keep the table data.
-For a logical restore to 8 KiB PostgreSQL 19, install compatible pgvector,
-omit unsupported HNSW and IVFFlat indexes from the `pg_restore` table of
-contents, and use exact search over the restored vectors. Exercise that
-route with disposable installations using the following command.
+
+### Logical restore to 8 KiB PostgreSQL 19
+
+The test stores `public.embeddings.embedding` as `vector(4096)` with
+`STORAGE PLAIN` on 32 KiB PostgreSQL. That 16,392-byte value fits inline.
+The physical restore keeps that layout. A logical dump also preserves the
+column's storage setting, which prevents loading it on 8 KiB pages.
+
+1. Prepare an empty target with compatible pgvector available. Exclude only
+   unsupported HNSW and IVFFlat index definitions from the archive list.
+2. Restore `--section=pre-data` and check that the embedding table is empty.
+3. Before loading rows on the 8 KiB target, run
+   `ALTER TABLE public.embeddings ALTER COLUMN embedding SET STORAGE EXTERNAL;`.
+4. Restore `--section=data`, then `--section=post-data` with the filtered
+   list. Check the primary keys, vector bytes and exact search results.
+
+The test also checks the physical location of every 4,096D value with
+`pg_column_toast_chunk_id`. Run the check locally with two disposable
+installations using the following command.
 
 ```sh
 python3 tests/validate.py /path/to/smaugbox/bin --stock-bin /path/to/stock-pg19/bin

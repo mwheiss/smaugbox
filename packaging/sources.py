@@ -177,6 +177,7 @@ def source_rpm(lock, scratch, outdir):
         PACKAGING / "ivfflat-32k-tests.patch",
         PACKAGING / "smaugbox19.service",
         ROOT / "tests" / "regress.sh",
+        ROOT / "tests" / "build-stock.sh",
         ROOT / "tests" / "upgrade.py",
         ROOT / "tests" / "validate.py",
     ):
