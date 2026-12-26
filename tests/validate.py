@@ -22,7 +22,8 @@ CASES = (
 
 
 class Cluster:
-    def __init__(self, bin_dir, home):
+    def __init__(self, bin_dir, home, method="hnsw"):
+        self.method = method
         self.bin = bin_dir
         self.data = home / "data"
         self.socket = home / "sock"
@@ -97,17 +98,23 @@ def insert(cluster, case, first, last=None):
     """)
 
 
-def nearest(cluster, case, seed, *, exact=False, limit=1):
+def scan_settings(cluster, probes=4):
+    option = ("hnsw.ef_search = 1000" if cluster.method == "hnsw"
+              else f"ivfflat.probes = {probes}")
+    return f"SET enable_seqscan = off; SET {option};"
+
+
+def nearest(cluster, case, seed, *, exact=False, limit=1, probes=4):
     table, kind, dims, _, operator, *_ = case
     settings = (
         "SET enable_indexscan = off; SET enable_bitmapscan = off;"
-        if exact else "SET enable_seqscan = off; SET hnsw.ef_search = 1000;"
+        if exact else scan_settings(cluster, probes)
     )
     query = f"SELECT id FROM {table} ORDER BY embedding {operator} {value(kind, dims, seed)} LIMIT {limit};"
     if not exact:
         plan = json.loads(cluster.query(f"{settings} EXPLAIN (FORMAT JSON) {query}"))
-        require(plan[0]["Plan"]["Plans"][0].get("Index Name") == f"hnsw_{table}",
-                f"Expected an HNSW scan on {table}: {plan}")
+        require(plan[0]["Plan"]["Plans"][0].get("Index Name") == f"{cluster.method}_{table}",
+                f"Expected a {cluster.method} scan on {table}: {plan}")
     return [int(row) for row in cluster.query(settings + query).splitlines()]
 
 
@@ -153,7 +160,7 @@ def check_limits(cluster, fp32, fp16, binary):
         ("halfvec", fp16, "halfvec_l2_ops"),
         ("bit", binary, "bit_hamming_ops"),
     ):
-        statement = f"CREATE INDEX ON too_wide USING hnsw (embedding {opclass})"
+        statement = f"CREATE INDEX ON too_wide USING {cluster.method} (embedding {opclass})"
         expected = f"{dims} dimensions"
         if kind == "halfvec" and dims == 16000:
             # At 16000 the type itself enforces the same upper bound.
@@ -163,13 +170,6 @@ def check_limits(cluster, fp32, fp16, binary):
         else:
             prefix = f"CREATE TEMP TABLE too_wide (embedding {kind}({dims + 1}));"
         cluster.query(f"{prefix} SELECT expect_dimension_error('{statement}', '{expected}');")
-    cluster.query("""
-        CREATE TEMP TABLE ivfflat_too_wide (embedding vector(2001));
-        SELECT expect_dimension_error(
-            'CREATE INDEX ON ivfflat_too_wide USING ivfflat (embedding vector_l2_ops)',
-            '2000 dimensions'
-        );
-    """)
 
 
 def load_embeddings(path):
@@ -206,8 +206,8 @@ def verify_embeddings(cluster, rows, indexed=True):
             LIMIT 10;
         """
         plan = cluster.query("SET enable_seqscan = off; EXPLAIN " + query)
-        require("Index Scan using hnsw_nemotron" in plan, "Missing Nemotron HNSW scan")
-        actual = cluster.query("SET enable_seqscan = off; SET hnsw.ef_search = 1000;" + query)
+        require(f"Index Scan using {cluster.method}_nemotron" in plan, "Missing Nemotron index scan")
+        actual = cluster.query(scan_settings(cluster) + query)
         exact = cluster.query("SET enable_indexscan = off; SET enable_bitmapscan = off;" + query)
         require(actual.splitlines()[0] == "4000" and actual == exact,
                 "Nemotron top 10 differed from exact search")
@@ -215,6 +215,9 @@ def verify_embeddings(cluster, rows, indexed=True):
 
 
 def check_lifecycle(cluster, embeddings):
+    method = cluster.method
+    ivf = method == "ivfflat"
+    memory = "SET maintenance_work_mem = '384MB';" if ivf else ""
     for case in CASES:
         table, kind, dims, opclass, _, rows, m = case
         cluster.query(f"CREATE TABLE {table} (id integer PRIMARY KEY, embedding {kind}({dims}));")
@@ -223,10 +226,20 @@ def check_lifecycle(cluster, embeddings):
         if table == "nemotron" and embeddings:
             middle = len(embeddings) // 2
             insert_embeddings(cluster, embeddings[:middle], 4000)
+        options = "lists = 4" if ivf else f"m = {m}, ef_construction = {2 * m}"
+        parallel = ivf and table == "nemotron"
+        if parallel:
+            cluster.query("ALTER TABLE nemotron SET (parallel_workers = 2);")
         cluster.query(
-            f"CREATE INDEX hnsw_{table} ON {table} USING hnsw (embedding {opclass}) "
-            f"WITH (m = {m}, ef_construction = {2 * m});"
+            memory + ("SET log_min_messages = debug1;" if parallel else "") +
+            f"CREATE INDEX {method}_{table} ON {table} USING {method} (embedding {opclass}) "
+            f"WITH ({options});"
         )
+        if parallel:
+            require("using 2 parallel workers" in cluster.log.read_text(),
+                    "IVFFlat parallel build did not launch two workers")
+            cluster.query("ALTER TABLE nemotron RESET (parallel_workers);")
+            print("IVFFlat parallel build used two workers.", flush=True)
         if table == "fp16":
             insert(cluster, case, 1, rows)
         if table == "nemotron" and embeddings:
@@ -236,7 +249,7 @@ def check_lifecycle(cluster, embeddings):
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(lambda first: insert(cluster, case, first, first + 3),
                           (rows + 1, rows + 5)))
-        require(nearest(cluster, case, rows + 8) == [rows + 8], f"{table}: insert was not indexed")
+        require(nearest(cluster, case, rows + 8, probes=1) == [rows + 8], f"{table}: insert was not indexed")
 
         hits = 0
         seeds = (1, rows // 2, rows, rows + 8)
@@ -254,13 +267,13 @@ def check_lifecycle(cluster, embeddings):
         insert(cluster, case, 2001, 2004)
         for phase in ("vacuum", "reindex"):
             if phase == "reindex":
-                cluster.query(f"REINDEX INDEX hnsw_{table};")
+                cluster.query(memory + f"REINDEX INDEX {method}_{table};")
             require(nearest(cluster, case, 100000) == [1], f"{table}: updated row lost after {phase}")
             require(nearest(cluster, case, 2004) == [2004], f"{table}: new row lost after {phase}")
             require(2 not in nearest(cluster, case, 2, limit=10), f"{table}: deleted row returned")
             if table == "nemotron":
                 verify_embeddings(cluster, embeddings)
-        print(f"{kind}({dims}): build, concurrent inserts, recall@10 {hits}/{total}, "
+        print(f"{method} {kind}({dims}): build, concurrent inserts, recall@10 {hits}/{total}, "
               "update, delete, vacuum, reuse and reindex passed", flush=True)
 
 
@@ -296,12 +309,12 @@ def check_recovery(cluster):
         table = case[0]
         require(cluster.query(f"SELECT count(*) FROM {table} WHERE id = 3002;") == "0",
                 f"{table}: uncommitted tuple survived")
-        require(nearest(cluster, case, 3001) == [3001], f"{table}: committed HNSW insert lost")
+        require(nearest(cluster, case, 3001) == [3001], f"{table}: committed insert lost")
     print("Immediate shutdown and WAL replay preserved all committed rows and indexes.", flush=True)
 
 
 def check_backup(cluster, home, stock_bin, embeddings):
-    with Cluster(cluster.bin, home / "physical") as restored:
+    with Cluster(cluster.bin, home / "physical", cluster.method) as restored:
         cluster.run("pg_basebackup", *cluster.connection, "-D", str(restored.data),
                     "--wal-method=stream", "--checkpoint=fast")
         restored.run("pg_verifybackup", str(restored.data))
@@ -318,10 +331,10 @@ def check_backup(cluster, home, stock_bin, embeddings):
     cluster.run("pg_dump", *cluster.connection, "-Fc", "-f", str(dump), "postgres")
     manifest = home / "restore.list"
     contents = cluster.run("pg_restore", "--list", str(dump)).splitlines()
-    excluded = [line for line in contents if " INDEX public hnsw_" in line]
-    require(len(excluded) == len(CASES), "Unexpected number of HNSW indexes in dump")
+    excluded = [line for line in contents if f" INDEX public {cluster.method}_" in line]
+    require(len(excluded) == len(CASES), "Unexpected number of vector indexes in dump")
     manifest.write_text("\n".join(line for line in contents if line not in excluded) + "\n")
-    with Cluster(stock_bin, home / "stock") as stock:
+    with Cluster(stock_bin, home / "stock", cluster.method) as stock:
         stock.initialize()
         stock.start()
         require(stock.query("SELECT current_setting('block_size');") == "8192", "Expected 8 KiB PostgreSQL")
@@ -343,9 +356,10 @@ def main():
     parser.add_argument("--nemotron-json", type=Path, help="local JSON array of 4096D embeddings from synthetic text")
     args = parser.parse_args()
     embeddings = load_embeddings(args.nemotron_json) if args.nemotron_json else []
-    with tempfile.TemporaryDirectory(prefix="smaugbox-test-", dir="/tmp") as directory:
-        home = Path(directory)
-        with Cluster(args.bin.resolve(), home / "primary") as cluster:
+    for method in ("hnsw", "ivfflat"):
+        with tempfile.TemporaryDirectory(prefix="smaugbox-test-", dir="/tmp") as directory, \
+                Cluster(args.bin.resolve(), Path(directory) / "primary", method) as cluster:
+            home = Path(directory)
             cluster.initialize()
             cluster.start()
             require(cluster.query("SELECT current_setting('block_size');") == "32768", "Expected 32 KiB PostgreSQL")
@@ -353,7 +367,7 @@ def main():
             fixtures(cluster)
             print("pgvector " + cluster.query("SELECT extversion FROM pg_extension WHERE extname = 'vector';"), flush=True)
             check_limits(cluster, 8000, 16000, 256000)
-            print("Maximum dimension rejection and unchanged IVFFlat limit passed.", flush=True)
+            print(f"{method} maximum dimension rejection passed.", flush=True)
             check_lifecycle(cluster, embeddings)
             check_recovery(cluster)
             verify_embeddings(cluster, embeddings)
