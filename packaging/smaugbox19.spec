@@ -6,7 +6,7 @@
 
 Name:           smaugbox19
 Version:        %{postgres_version}
-Release:        %{postgres_release}.pgdg%{postgres_el_minor}.vector%{vector_version}.pgdg%{vector_release}.%{vector_el_minor}.7%{?dist}
+Release:        %{postgres_release}.pgdg%{postgres_el_minor}.vector%{vector_version}.pgdg%{vector_release}.%{vector_el_minor}.8%{?dist}
 Summary:        PostgreSQL 19 with 32 KiB pages and pgvector
 License:        PostgreSQL
 URL:            https://github.com/mwheiss/smaugbox
@@ -118,6 +118,9 @@ python3 %{SOURCE2} "$prefix/bin" --stock-bin "$PWD/stock-check/pgsql/bin"
 %attr(0700,postgres,postgres) %dir %{_sharedstatedir}/pgsql/smaugbox19
 
 %changelog
+* Tue Dec 29 2026 SmaugBox maintainers - 19.0-1.pgdg3.vector1.0.0.pgdg1.3.8
+- Check a populated 4096D cosine HNSW graph in place across an RPM upgrade.
+
 * Sat Dec 26 2026 SmaugBox maintainers - 19.0-1.pgdg3.vector1.0.0.pgdg1.3.7
 - Gate both index methods on an inline 32 KiB to external 8 KiB logical restore.
 

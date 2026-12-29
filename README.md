@@ -33,6 +33,21 @@ upgrade test](tests/upgrade.py). The baseline is release
 `19.0-1.pgdg3.vector1.0.0.pgdg1.3.4.el10` or later. A missing baseline
 blocks the build. No existing database is used.
 
+The in-place test creates twelve IVFFlat indexes on a wide-capable baseline
+and an inline 4,096-dimensional FP32 cosine HNSW graph. It verifies the
+cluster identity, unchanged index file numbers, binary vector fingerprints
+and indexed neighbors on the new server before any writes. It also deletes
+rows, runs VACUUM, appends vectors and checks results after a second restart.
+Run it locally against two separate installations as an unprivileged user.
+
+```sh
+python3 -B tests/upgrade.py /path/to/previous/bin /path/to/candidate/bin
+```
+
+For the last baseline without wide IVFFlat, release `.3.4`, supply
+`--legacy` to create only the four ordinary IVFFlat indexes on that server.
+The HNSW graph is tested on both baselines.
+
 The RPM `%check` phase runs the upgrade, [complete PostgreSQL core schedule](tests/postgresql.md)
 and [pgvector SQL and TAP suites](tests/pgvector.md) against the staged
 installation. The [regression runner](tests/regress.sh) requires at least

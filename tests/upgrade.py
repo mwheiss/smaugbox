@@ -2,6 +2,7 @@
 """Open a cluster from the previous SmaugBox RPM with the staged server."""
 
 import argparse
+from copy import copy
 import tempfile
 from pathlib import Path
 
@@ -25,6 +26,54 @@ WIDE = (
     ("h_max", "halfvec", 16000, "halfvec_l2_ops", "<->"),
     ("b_max", "bit", 256000, "bit_hamming_ops", "<~>"),
 )
+GRAPH = ("wide_cosine", "vector", 4096, "vector_cosine_ops", "<=>")
+
+
+def create_graph(cluster):
+    """Build a populated inline cosine graph and append after index creation."""
+    cluster.query("""
+        CREATE TABLE wide_cosine (id int PRIMARY KEY, embedding vector(4096));
+        ALTER TABLE wide_cosine ALTER COLUMN embedding SET STORAGE PLAIN;
+    """)
+    insert(cluster, GRAPH, 1, 128)
+    cluster.query("""
+        CREATE INDEX hnsw_wide_cosine ON wide_cosine USING hnsw
+            (embedding vector_cosine_ops) WITH (m=16, ef_construction=64);
+    """)
+    insert(cluster, GRAPH, 129)
+
+
+def graph_snapshot(cluster, *, mutated=False):
+    """Compare graph file identity, FP32 data, actual index use and neighbors."""
+    graph = copy(cluster)
+    graph.method = "hnsw"
+    node = graph.query("""
+        SELECT pg_relation_filenode(indexrelid) FROM pg_index
+        WHERE indexrelid='hnsw_wide_cosine'::regclass
+            AND indisready AND indisvalid AND indislive;
+    """)
+    require(node.isdigit(), "Missing or invalid HNSW graph")
+    count = graph.query("""
+        SELECT count(*) FROM wide_cosine WHERE pg_column_toast_chunk_id(embedding) IS NULL;
+    """)
+    require(count == "129", "Expected 129 inline FP32 vectors")
+    results = []
+    for seed in (1, 47, 105, 129, 130 if mutated else 23):
+        hits = nearest(graph, GRAPH, seed, limit=10)
+        exact = nearest(graph, GRAPH, seed, limit=10, exact=True)
+        require(hits[0] == seed and len(set(hits).intersection(exact)) >= 9,
+                f"Incorrect HNSW cosine neighbors for seed {seed}")
+        if mutated:
+            require(23 not in hits, "Deleted HNSW row still visible")
+        results.append(hits)
+    return node, fingerprint(graph, GRAPH), results
+
+
+def update_graph(cluster):
+    cluster.query("DELETE FROM wide_cosine WHERE id=23;")
+    cluster.query("VACUUM wide_cosine;")
+    insert(cluster, GRAPH, 130)
+    return graph_snapshot(cluster, mutated=True)
 
 
 def create(cluster, case):
@@ -74,6 +123,8 @@ def upgrade(previous, staged, home, legacy):
         old.start()
         system_id = check_server(old)
         fixtures(old)
+        create_graph(old)
+        original_graph = graph_snapshot(old)
         limits = (2000, 4000, 64000) if legacy else (8000, 16000, 256000)
         check_limits(old, *limits)
         for case in cases:
@@ -90,6 +141,7 @@ def upgrade(previous, staged, home, legacy):
                      "WHERE name = 'vector';") == "t":
             new.query("ALTER EXTENSION vector UPDATE;")
         check_limits(new, 8000, 16000, 256000)
+        require(graph_snapshot(new) == original_graph, "Upgrade changed the 4096D cosine HNSW graph")
         for case in cases:
             require(snapshot(new, case) == before[case], f"{case[0]}: upgrade changed index or data")
         for case in LEGACY + WIDE:
@@ -97,13 +149,19 @@ def upgrade(previous, staged, home, legacy):
                 create(new, case)
                 snapshot(new, case)
             mutate(new, case)
+        updated_graph = update_graph(new)
+        require(updated_graph[0] == original_graph[0], "HNSW filenode changed unexpectedly")
         new.stop()
         new.start()
+        require(graph_snapshot(new, mutated=True) == updated_graph,
+                "Restart changed the updated HNSW graph")
         for case in LEGACY + WIDE:
             require(nearest(new, case, 11) == [11], f"{case[0]}: lost row after restart")
     print(f"Upgrade passed: {len(cases)} original IVFFlat indexes survived without REINDEX. "
           "All 12 boundary, cosine and maximum cases passed insert, VACUUM, reuse and restart.",
           flush=True)
+    print("4096D FP32 cosine HNSW preserved its filenode, bytes and neighbors through upgrade. "
+          "Delete, VACUUM, append and restart passed.", flush=True)
 
 
 def main():
